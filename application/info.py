@@ -518,6 +518,33 @@ kimi_k3_models = [
     },
 ]
 
+# Amazon Ergo 1.0 via US Geo CRIS (amazon.ergo-1.0 / us.amazon.ergo-1.0 / global.amazon.ergo-1.0)
+# https://www.aboutamazon.com/amazon-ergo
+# Harness: default Bedrock Converse (no apiFormat); effort required on Converse.
+amazon_ergo_models = [
+    {
+        "bedrock_region": "us-west-2", # Oregon
+        "model_type": "ergo",
+        "model_id": "us.amazon.ergo-1.0",
+        "outputConfig": {"effort": "high"},
+        "maxTokens": 128000,
+    },
+    {
+        "bedrock_region": "us-east-1", # N.Virginia
+        "model_type": "ergo",
+        "model_id": "us.amazon.ergo-1.0",
+        "outputConfig": {"effort": "high"},
+        "maxTokens": 128000,
+    },
+    {
+        "bedrock_region": "us-east-2", # Ohio
+        "model_type": "ergo",
+        "model_id": "us.amazon.ergo-1.0",
+        "outputConfig": {"effort": "high"},
+        "maxTokens": 128000,
+    },
+]
+
 def get_model_info(model_name):
     models = []
 
@@ -583,6 +610,8 @@ def get_model_info(model_name):
         models = openai_oss_20b_models
     elif model_name == "Kimi K3":
         models = kimi_k3_models
+    elif model_name == "Amazon Ergo":
+        models = amazon_ergo_models
 
     return models
 

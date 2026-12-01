@@ -49,6 +49,7 @@ _MODEL_ALIASES: dict[str, str] = {
     "OpenAI GPT 5.6 Terra": "gpt-5.6-terra",
     "OpenAI GPT 5.6 Luna": "gpt-5.6-luna",
     "Kimi K3": "kimi-k3",
+    "Amazon Ergo": "amazon-ergo",
 }
 
 # Gateway / short ids → Bedrock inference profile ids (langgraph info.py).
@@ -59,6 +60,7 @@ _BEDROCK_MODEL_IDS: dict[str, str] = {
     "claude-opus-4-6": "us.anthropic.claude-opus-4-6-v1",
     "claude-sonnet-4-6": "us.anthropic.claude-sonnet-4-6",
     "kimi-k3": "us.moonshotai.kimi-k3",
+    "amazon-ergo": "us.amazon.ergo-1.0",
 }
 
 
@@ -125,6 +127,8 @@ def _model_family(model: str) -> str:
         return "meta"
     if "mistral" in m or m.startswith("mixtral"):
         return "mistral"
+    if "ergo" in m:
+        return "amazon"
     if "nova" in m or m.startswith("amazon"):
         return "amazon"
     if "kimi" in m or "moonshot" in m:
@@ -248,6 +252,9 @@ def _chat_json_bedrock(
     }
     if system:
         kwargs["system"] = system
+    # Amazon Ergo requires reasoning effort on Converse (cannot be none).
+    if "ergo" in model_id.lower():
+        kwargs["outputConfig"] = {"effort": "high"}
 
     resp = client.converse(**kwargs)
     blocks = ((resp.get("output") or {}).get("message") or {}).get("content") or []

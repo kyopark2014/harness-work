@@ -159,14 +159,22 @@ def harness_name_for_api(name: str) -> str:
 
 
 def get_max_output_tokens(model_id: str = "") -> int:
-    """Return max output tokens (`max_tokens` cap) per Amazon Bedrock Anthropic Claude model cards."""
-    mid = model_id.lower()
-    if "claude-opus-4-7" in mid or "claude-opus-4-6" in mid:
+    """Return max output tokens matching agentic-work runtime caps."""
+    mid = (model_id or "").lower()
+    if "fable" in mid:
+        return 128000
+    if "ergo" in mid:
+        return 128000
+    if "claude-sonnet-5" in mid or "claude-5-sonnet" in mid:
+        return 128000
+    if "claude-opus-5" in mid or "claude-5-opus" in mid:
+        return 128000
+    if "claude-opus-4-6" in mid or "claude-opus-4-7" in mid:
         return 128000
     if "claude-opus-4-5" in mid:
         return 64000
     if "claude-opus-4" in mid or "claude-4-opus" in mid:
-        return 128000
+        return 32000
     if "claude-sonnet-4" in mid or "claude-4-sonnet" in mid or "claude-haiku-4" in mid:
         return 64000
     return 8192

@@ -64,6 +64,12 @@ def harness_model_config() -> dict:
     api_format = profile.get("mantle_api") or profile.get("apiFormat")
     if api_format:
         bedrock_cfg["apiFormat"] = api_format
+    output_config = profile.get("outputConfig")
+    if output_config:
+        bedrock_cfg["outputConfig"] = output_config
+    max_tokens = profile.get("maxTokens")
+    if max_tokens is not None:
+        bedrock_cfg["maxTokens"] = max_tokens
     return {"bedrockModelConfig": bedrock_cfg}
 
 def get_chat(extended_thinking=None):

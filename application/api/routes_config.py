@@ -47,6 +47,7 @@ MODELS = [
     "OpenAI OSS 120B",
     "OpenAI OSS 20B",
     "Kimi K3",
+    "Amazon Ergo",
     "Nova 2 Lite",
     "Nova Premier",
     "Nova Pro",
