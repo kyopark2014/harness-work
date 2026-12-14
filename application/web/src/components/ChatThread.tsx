@@ -11,6 +11,8 @@ function isNearBottom(el: HTMLElement): boolean {
 
 interface Props {
   messages: Message[];
+  /** True while switching chats and fetching history. */
+  loading?: boolean;
   streaming: boolean;
   streamText: string;
   streamEvents: ToolEvent[];
@@ -21,6 +23,7 @@ interface Props {
 
 export function ChatThread({
   messages,
+  loading = false,
   streaming,
   streamText,
   streamEvents,
@@ -74,7 +77,13 @@ export function ChatThread({
       </header>
       <div className="chat-scroll" ref={scrollRef}>
         <div className="chat-thread">
-          {messages.length === 0 && !streaming && (
+                    {loading && (
+            <div className="chat-messages-loading" role="status" aria-live="polite">
+              <div className="sync-progress-spinner" aria-hidden="true" />
+              <p>메시지를 불러오는 중…</p>
+            </div>
+          )}
+          {!loading && messages.length === 0 && !streaming && (
             <div className="empty-state">
               <p>Amazon Bedrock AgentCore 기반 에이전트입니다.</p>
               <p>메뉴에서 Skill, MCP, Model을 설정하고 대화를 시작하세요.</p>

@@ -121,7 +121,7 @@ def write_user_graph(
         H,
         communities,
         html_path,
-        title="Knowledge Graph",
+        title="Conversation Map",
         subtitle=(
             "지식 그래프 · 노드 클릭 시 출처·관계 상세를 볼 수 있습니다. "
             f"({H.number_of_nodes()} nodes / {H.number_of_edges()} edges)"
@@ -213,7 +213,7 @@ def republish_html_from_json(
         G,
         communities,
         html_path,
-        title="Knowledge Graph",
+        title="Conversation Map",
         subtitle=(
             "지식 그래프 · 노드 클릭 시 출처·관계 상세를 볼 수 있습니다. "
             f"({G.number_of_nodes()} nodes / {G.number_of_edges()} edges)"

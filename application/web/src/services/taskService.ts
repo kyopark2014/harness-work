@@ -48,6 +48,53 @@ export function buildFallbackTaskDefaults(config: AppConfig): CreateTaskDefaults
   return buildNewTaskDefaults(config);
 }
 
+
+/** Client-only composer state — not listed in the sidebar until the first message. */
+export function buildDraftTask(config: AppConfig): Task {
+  return {
+    id: "",
+    user_id: "",
+    title: "New task",
+    runtime_session_id: "",
+    model_name: config.default_model ?? "",
+    skills: config.default_skills ?? [],
+    mcp_servers: config.default_mcp_servers ?? [],
+    guardrail_enabled: config.default_guardrail_enabled ?? false,
+    memory_enabled: config.default_memory_enabled ?? true,
+    llm_gateway_enabled:
+      (config as AppConfig & { default_llm_gateway_enabled?: boolean })
+        .default_llm_gateway_enabled ?? false,
+    pinned: false,
+    created_at: "",
+    updated_at: "",
+  };
+}
+
+export function applyPatchToConfigDefaults(
+  config: AppConfig,
+  patch: Partial<Task>,
+): AppConfig {
+  return {
+    ...config,
+    ...(patch.model_name !== undefined
+      ? { default_model: patch.model_name }
+      : {}),
+    ...(patch.skills !== undefined ? { default_skills: patch.skills } : {}),
+    ...(patch.mcp_servers !== undefined
+      ? { default_mcp_servers: patch.mcp_servers }
+      : {}),
+    ...(patch.guardrail_enabled !== undefined
+      ? { default_guardrail_enabled: patch.guardrail_enabled }
+      : {}),
+    ...(patch.memory_enabled !== undefined
+      ? { default_memory_enabled: patch.memory_enabled }
+      : {}),
+    ...(patch.llm_gateway_enabled !== undefined
+      ? { default_llm_gateway_enabled: patch.llm_gateway_enabled }
+      : {}),
+  };
+}
+
 export function applyTaskTitleFromPrompt(
   tasks: Task[],
   taskId: string,
