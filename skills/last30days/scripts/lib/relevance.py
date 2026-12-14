@@ -7,6 +7,7 @@ The score is intentionally query-centric:
 """
 
 import re
+from itertools import pairwise
 from typing import List, Optional, Set
 
 from . import cjk
@@ -34,6 +35,9 @@ STOPWORDS = frozenset({
 # the soft floor before it is applied wholesale.
 RELEVANCE_FLOOR = 0.1
 MIN_ON_TOPIC = 5
+# Generic-only matches (only LOW_SIGNAL_QUERY_TOKENS overlapped) must sit
+# strictly below RELEVANCE_FLOOR so off-topic hits cannot clear any relevance gate.
+GENERIC_ONLY_CAP = round(RELEVANCE_FLOOR - 0.01, 2)
 
 
 # Synonym groups for relevance scoring (bidirectional expansion)
@@ -59,6 +63,19 @@ SYNONYMS = {
 
 # Generic query words that should not carry relevance on their own.
 # They still help when paired with stronger entity/topic matches.
+#
+# The second group is scaffolding emitted by planner's ranking-query templates
+# ("What recent evidence from the last 30 days is most relevant to X?" and its
+# siblings). Those words are not the topic, but every one of them was being
+# counted as an informative query token, which capped achievable coverage at the
+# topic's share of the query and demoted on-topic posts. Kept here rather than
+# stripped in the planner so any caller building a similar natural-language
+# ranking query gets the same treatment.
+#
+# Domain nouns from those same templates (production, market, workflows,
+# experience, signals, ...) are deliberately absent: they can legitimately be a
+# user's topic, and demoting them globally would hurt every source.
+# tests/test_ranking_query_scaffolding.py pins that split.
 LOW_SIGNAL_QUERY_TOKENS = frozenset({
     'advice', 'animation', 'animations', 'best', 'chance', 'chances',
     'code', 'compare', 'comparison', 'differences', 'explain', 'guide',
@@ -67,6 +84,10 @@ LOW_SIGNAL_QUERY_TOKENS = frozenset({
     'prompting', 'prompts', 'rate', 'review', 'reviews', 'thoughts',
     'tip', 'tips', 'tutorial', 'tutorials', 'update', 'updates', 'use',
     'using', 'versus', 'vs', 'worth',
+    # planner ranking-query scaffolding
+    '30', 'current', 'days', 'describing', 'especially', 'evidence', 'exist',
+    'follow', 'hands', 'last', 'matter', 'most', 'new', 'people', 'real',
+    'recent', 'relevant', 'running', 'up', 'world',
 })
 
 
@@ -114,6 +135,19 @@ def _as_prepared(query: "str | PreparedQuery") -> PreparedQuery:
     return query if isinstance(query, PreparedQuery) else PreparedQuery(query)
 
 
+def _hashtag_boundaries(tag: str) -> Set[int]:
+    """Locate underscores and CamelCase word breaks in the lowercased tag."""
+    boundaries = set()
+    offset = 0
+    for i, ch in enumerate(tag):
+        if ch == "_":
+            boundaries.update((offset, offset + 1))
+        elif i and ch.isupper() and (tag[i - 1].islower() or tag[i + 1:i + 2].islower()):
+            boundaries.add(offset)
+        offset += len(ch.lower())
+    return boundaries
+
+
 def token_overlap_relevance(
     query: "str | PreparedQuery",
     text: str,
@@ -147,13 +181,26 @@ def token_overlap_relevance(
         combined = f"{text} {' '.join(hashtags)}"
     t_tokens = tokenize(combined)
 
-    # Split concatenated hashtags (e.g., "claudecode" -> matches "claude", "code")
     if hashtags:
-        for tag in hashtags:
-            tag_lower = tag.lower()
+        tags = [tag.lower() for tag in hashtags]
+        for tag, tag_lower in zip(hashtags, tags):
+            boundaries = _hashtag_boundaries(tag) if "_" in tag or tag != tag_lower else set()
             for qt in q_tokens:
-                if qt in tag_lower and qt != tag_lower:
+                if qt != tag_lower and (
+                    tag_lower.startswith(qt)
+                    or tag_lower.endswith(qt)
+                    or any(
+                        start + len(qt) in boundaries and tag_lower.startswith(qt, start)
+                        for start in boundaries
+                    )
+                ):
                     t_tokens.add(qt)
+        # Without a visible word boundary, require adjacent query words in order.
+        for left, right in pairwise(prepared.normalized_phrase.split()):
+            if left in q_tokens and right in q_tokens:
+                joined = left + right
+                if any(joined in tag for tag in tags):
+                    t_tokens.update((left, right))
 
     if not q_tokens:
         return 0.5  # Neutral fallback for empty/stopword-only queries
@@ -192,9 +239,9 @@ def token_overlap_relevance(
         0.20 * precision
     )
 
-    # If we only matched generic query words, keep the score below the
-    # normal relevance filter threshold so these do not survive by default.
+    # If we only matched generic query words, keep the score strictly below
+    # RELEVANCE_FLOOR so these do not survive any relevance filter by default.
     if informative_q_tokens and not (informative_q_tokens & t_tokens):
-        return round(min(0.24, base), 2)
+        return round(min(GENERIC_ONLY_CAP, base), 2)
 
     return round(min(1.0, base + phrase_bonus), 2)

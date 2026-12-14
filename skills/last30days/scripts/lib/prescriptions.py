@@ -31,7 +31,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Dict, Optional, Tuple
 
-from . import health
+from . import env, health
+from .x_api import BEARER_COVERAGE_NOTE
 
 # Direct engine invocation prefix (scripting fallback; the slash-command UX
 # is "ask the agent to run setup ...", which is the natural-language form).
@@ -77,8 +78,9 @@ REGISTRY: Dict[Tuple[str, str], Prescription] = dict((
         cause="X browser cookies (AUTH_TOKEN/CT0) are not configured",
         fix_nl=(
             "log into x.com in your browser and re-run (cookies detected "
-            "automatically), or add XAI_API_KEY to your .env (get key at "
-            "api.x.ai), or add XQUIK_API_KEY to your .env (get key at xquik.com)"
+            "automatically), or set AUTH_TOKEN and CT0 manually in your .env "
+            "if browser cookies cannot be read, or add XAI_API_KEY to your .env "
+            "(get key at api.x.ai), or add XQUIK_API_KEY to your .env (get key at xquik.com)"
         ),
         fix_cli=SETUP_BROWSER_COOKIES_CLI,
         anchor="api-keys-env",
@@ -89,6 +91,117 @@ REGISTRY: Dict[Tuple[str, str], Prescription] = dict((
         fix_nl="log into x.com in your browser, then re-run",
         fix_cli=SETUP_BROWSER_COOKIES_CLI,
         anchor="api-keys-env",
+    ),
+    _entry(
+        "x", "xai_error",
+        cause="the xAI X search backend failed this run",
+        fix_nl=(
+            "check XAI_API_KEY and its chat/model permissions in console.x.ai, "
+            "confirm LAST30DAYS_X_MODEL names an available model, then re-run"
+        ),
+        fix_cli="XAI_API_KEY=<your-xai-key> LAST30DAYS_X_MODEL=<available-xai-model>",
+        anchor="api-keys-env",
+    ),
+    _entry(
+        "x", "xai_payment_required",
+        cause="the xAI X search backend has no available credits",
+        fix_nl="check xAI billing and credits in console.x.ai, then re-run",
+        fix_cli=f'{ENGINE_CLI} "<topic>" --search x',
+        anchor="api-keys-env",
+    ),
+    _entry(
+        "x", "xai_rate_limited",
+        cause="the xAI X search backend hit its rate limit",
+        fix_nl="wait for the xAI rate limit to reset, then re-run",
+        fix_cli=f'{ENGINE_CLI} "<topic>" --search x',
+        anchor="api-keys-env",
+    ),
+    _entry(
+        "x", "xai_timeout",
+        cause="the xAI X search backend timed out",
+        fix_nl="xAI timed out; retry the run or select another configured X backend",
+        fix_cli=f'{ENGINE_CLI} "<topic>" --search x',
+        anchor="api-keys-env",
+    ),
+    _entry(
+        "x", "xai_unavailable",
+        cause="the xAI X search backend failed this run",
+        fix_nl="retry xAI later or select another configured X backend",
+        fix_cli=f'{ENGINE_CLI} "<topic>" --search x',
+        anchor="api-keys-env",
+    ),
+    _entry(
+        "x", "grok_cli_missing",
+        cause="the Grok CLI is not installed, so the keyless X path is unavailable",
+        fix_nl=(
+            "install the Grok CLI (npm install -g @xai-official/grok; see https://docs.grok.com/ for other install options) "
+            "and sign in with `grok login` to search X without any X credential"
+        ),
+        fix_cli="npm install -g @xai-official/grok",
+        anchor="api-keys-env",
+    ),
+    _entry(
+        "x", "grok_not_authenticated",
+        cause="the Grok CLI is installed but not signed in",
+        fix_nl="sign in to Grok once; no X account or API key is needed after that",
+        fix_cli="grok login",
+        anchor="api-keys-env",
+    ),
+    # Official X path (an official-only host per env.x_policy, or an explicit
+    # xapi pin). Copy is limited to the host X lanes (Grok Bot's built-in X
+    # tools, then the X for Grok Bot connector), X_BEARER_TOKEN, XAI_API_KEY,
+    # and X API credits; the bearer path is described as about a week, never
+    # as parity with the host lanes. Anchors point at
+    # the CONFIGURATION.md Grok Bot subsection (slug grok-bot).
+    _entry(
+        "x", "bearer_missing",
+        cause=(
+            "no official X path is configured (Grok Bot X tools, X connector, "
+            "X_BEARER_TOKEN, or XAI_API_KEY)"
+        ),
+        fix_nl=(
+            "fetch X with Grok Bot's built-in X tools and pass the posts with --x-posts, or add the X for Grok Bot "
+            "plugin and connect X in Grok Bot settings (full 30-day coverage), or set "
+            f"X_BEARER_TOKEN from the X developer console ({BEARER_COVERAGE_NOTE}), "
+            "or set XAI_API_KEY from console.x.ai"
+        ),
+        fix_cli="X_BEARER_TOKEN=<your-x-api-bearer-token>",
+        anchor="grok-bot",
+    ),
+    _entry(
+        "x", "bearer_invalid",
+        cause="the X API rejected X_BEARER_TOKEN (401/403)",
+        fix_nl=(
+            "set a valid X_BEARER_TOKEN from the X developer console "
+            f"({BEARER_COVERAGE_NOTE}), or add the X for Grok Bot plugin and connect X in Grok Bot settings "
+            "(full 30-day coverage)"
+        ),
+        fix_cli="X_BEARER_TOKEN=<your-x-api-bearer-token>",
+        anchor="grok-bot",
+    ),
+    _entry(
+        "x", "payment_required",
+        cause="X API credits are exhausted (HTTP 402)",
+        fix_nl=(
+            "top up X API credits in the X developer console, or connect X in "
+            "Grok Bot settings (full 30-day coverage)"
+        ),
+        fix_cli="X_BEARER_TOKEN=<bearer-from-a-project-with-credits>",
+        anchor="grok-bot",
+    ),
+    _entry(
+        "x", "connector_missing",
+        cause=(
+            "the host X lane was declared but no host-fetched result was "
+            "passed to the engine"
+        ),
+        fix_nl=(
+            "fetch X with Grok Bot's built-in X tools (or the X for Grok Bot connector) and pass the "
+            "posts with --x-posts, or unset LAST30DAYS_X_HOST_LANE and set X_BEARER_TOKEN from the X "
+            f"developer console ({BEARER_COVERAGE_NOTE})"
+        ),
+        fix_cli=f'{ENGINE_CLI} "<topic>" --x-posts <path-to-x-posts.json>',
+        anchor="grok-bot",
     ),
     _entry(
         "scrapecreators", "key_missing",
@@ -111,20 +224,6 @@ REGISTRY: Dict[Tuple[str, str], Prescription] = dict((
         anchor="bluesky-app-password-format-and-search-host",
     ),
     _entry(
-        "youtube", "transcription_key_missing",
-        cause=(
-            "no transcription provider key for the caption-free transcript "
-            "backstop (GROQ_API_KEY or OPENAI_API_KEY)"
-        ),
-        fix_nl=(
-            "add a free Groq key from console.groq.com to "
-            "~/.config/last30days/.env so caption-free videos still get "
-            "transcripts (OPENAI_API_KEY also works as the paid backstop)"
-        ),
-        fix_cli="GROQ_API_KEY=<your-groq-key>",
-        anchor="api-keys-env",
-    ),
-    _entry(
         "digg", "pp_cli_missing",
         cause="digg-pp-cli is not installed",
         fix_nl=(
@@ -143,6 +242,20 @@ REGISTRY: Dict[Tuple[str, str], Prescription] = dict((
         fix_nl=(
             "reinstall the Digg CLI (re-run the Printing Press install) so "
             "the binary actually executes; it is installed but not serving"
+        ),
+        fix_cli=_DIGG_PP_INSTALL_CLI,
+        anchor="first-run-onboarding",
+    ),
+    _entry(
+        "digg", "pp_cli_outdated",
+        cause=(
+            "digg-pp-cli is an older release: it searches only Digg's AI and "
+            "tech sections and reports no engagement scores"
+        ),
+        fix_nl=(
+            "re-run the Printing Press install to upgrade the Digg CLI so it "
+            "searches every Digg topic with engagement scores; Digg keeps "
+            "working on AI and tech until then"
         ),
         fix_cli=_DIGG_PP_INSTALL_CLI,
         anchor="first-run-onboarding",
@@ -192,6 +305,36 @@ REGISTRY: Dict[Tuple[str, str], Prescription] = dict((
         alt_cli=(_YTDLP_PIPX_REINSTALL,),
     ),
     _entry(
+        "podcasts", "ytdlp_missing",
+        cause="yt-dlp is not installed on the agent-subprocess PATH",
+        fix_nl="install yt-dlp to enable long-form YouTube podcast search",
+        fix_cli=_YTDLP_BREW_INSTALL,
+        alt_cli=("scoop install yt-dlp", "pip install -U yt-dlp"),
+    ),
+    _entry(
+        "podcasts", "ytdlp_stale",
+        cause=(
+            "yt-dlp is installed but stale: YouTube's caption format changes "
+            "frequently and old binaries silently fail podcast transcripts"
+        ),
+        fix_nl="update yt-dlp via your package manager",
+        fix_cli="brew upgrade yt-dlp",
+        alt_cli=("scoop update yt-dlp", "pip install -U yt-dlp"),
+    ),
+    _entry(
+        "podcasts", "ytdlp_broken",
+        cause=(
+            "yt-dlp resolves on PATH but won't execute (the stale-shim class: "
+            "a wrapper left behind by an interpreter upgrade)"
+        ),
+        fix_nl=(
+            "reinstall yt-dlp so the binary actually executes; a plain "
+            "install reads as a no-op because the broken shim is still present"
+        ),
+        fix_cli=_YTDLP_BREW_REINSTALL,
+        alt_cli=(_YTDLP_PIPX_REINSTALL,),
+    ),
+    _entry(
         "truthsocial", "token_missing",
         cause="TRUTHSOCIAL_TOKEN is not set",
         fix_nl=(
@@ -223,6 +366,31 @@ REGISTRY: Dict[Tuple[str, str], Prescription] = dict((
 def lookup(source: str, failure: str) -> Optional[Prescription]:
     """Return the registered entry for (source, failure), or None."""
     return REGISTRY.get((source, failure))
+
+
+# Failure names remapped on an official-only host (env.x_policy): every
+# cookie or Grok CLI failure has an official-path counterpart, so no fix
+# line there names cookies, the scraper, or the CLI. Official names
+# pass through unchanged on every host.
+_OFFICIAL_X_FAILURES: Dict[str, str] = {
+    "cookies_missing": "bearer_missing",
+    "cookies_expired": "bearer_invalid",
+    "grok_cli_missing": "bearer_missing",
+    "grok_not_authenticated": "bearer_missing",
+}
+
+
+def for_x(config: dict, failure: str) -> Prescription:
+    """Policy-aware X prescription.
+
+    On an official-only host (``env.x_policy(config).hint_namespace ==
+    "official"``) a default-namespace failure resolves to its official
+    counterpart; elsewhere today's entry is returned unchanged. Never
+    raises (falls through to ``get``'s generic fallback).
+    """
+    if env.x_policy(config or {}).hint_namespace == "official":
+        failure = _OFFICIAL_X_FAILURES.get(failure, failure)
+    return get("x", failure)
 
 
 def get(source: str, failure: str) -> Prescription:
