@@ -143,11 +143,58 @@ def _cf_b64(data: bytes) -> str:
     )
 
 
-def build_signed_cookies(*, expire_seconds: Optional[int] = None) -> Optional[dict[str, str]]:
-    """Return CloudFront signed cookie name→value, or None if not configured."""
+# Longest lifetime of a CloudFront signed cookie. The login session may last
+# longer; the cookies are re-issued on every session refresh.
+MAX_COOKIE_SECONDS = 12 * 60 * 60
+
+# S3 path behaviors served through CloudFront. Each is scoped to the caller's
+# own segment.
+_USER_PATH_TEMPLATES = (
+    "images/{seg}/*",
+    "docs/{seg}/*",
+    "artifacts/{seg}/*",
+    "{seg}/artifacts/*",
+)
+
+
+def _user_segment(user_id: Optional[str]) -> Optional[str]:
+    try:
+        from application import utils
+    except ImportError:
+        import utils  # type: ignore
+
+    seg = utils.sanitize_user_path_segment(user_id)
+    # Wildcards or separators in a segment would widen the policy.
+    if not seg or any(c in seg for c in "*?/\\\0"):
+        return None
+    return seg
+
+
+def _user_resources(sharing: str, user_id: Optional[str]) -> Optional[list[str]]:
+    seg = _user_segment(user_id)
+    if not seg:
+        return None
+    from urllib.parse import quote
+
+    q = quote(seg, safe="")
+    return [f"{sharing}/{t.format(seg=q)}" for t in _USER_PATH_TEMPLATES]
+
+
+def build_signed_cookies(
+    *, user_id: Optional[str] = None, expire_seconds: Optional[int] = None
+) -> Optional[dict[str, str]]:
+    """Return CloudFront signed cookie name→value, or None if not configured.
+
+    The policy covers only the caller's own prefixes. Without a usable
+    ``user_id`` no cookies are issued (fail closed) instead of a distribution-
+    wide policy.
+    """
     private_key, key_pair_id = _ensure_material()
     sharing = _sharing_url()
     if not private_key or not key_pair_id or not sharing.startswith("https://"):
+        return None
+    resources = _user_resources(sharing, user_id)
+    if not resources:
         return None
 
     if expire_seconds is None:
@@ -161,15 +208,17 @@ def build_signed_cookies(*, expire_seconds: Optional[int] = None) -> Optional[di
         except Exception:
             expire_seconds = DEFAULT_COOKIE_MAX_AGE_SECONDS
 
-    expire_at = int(time.time()) + max(60, int(expire_seconds))
+    expire_seconds = min(max(60, int(expire_seconds)), MAX_COOKIE_SECONDS)
+    expire_at = int(time.time()) + expire_seconds
     policy = {
         "Statement": [
             {
-                "Resource": f"{sharing}/*",
+                "Resource": resource,
                 "Condition": {
                     "DateLessThan": {"AWS:EpochTime": expire_at},
                 },
             }
+            for resource in resources
         ]
     }
     policy_json = json.dumps(policy, separators=(",", ":")).encode("utf-8")
@@ -189,9 +238,11 @@ def build_signed_cookies(*, expire_seconds: Optional[int] = None) -> Optional[di
     }
 
 
-def set_signed_cookies(response, *, secure: bool, max_age: Optional[int] = None) -> bool:
+def set_signed_cookies(
+    response, *, secure: bool, user_id: Optional[str] = None, max_age: Optional[int] = None
+) -> bool:
     """Attach CloudFront signed cookies to a FastAPI/Starlette Response."""
-    cookies = build_signed_cookies(expire_seconds=max_age)
+    cookies = build_signed_cookies(user_id=user_id, expire_seconds=max_age)
     if not cookies:
         return False
     if max_age is None:
@@ -205,6 +256,7 @@ def set_signed_cookies(response, *, secure: bool, max_age: Optional[int] = None)
         except Exception:
             max_age = DEFAULT_COOKIE_MAX_AGE_SECONDS
 
+    max_age = min(int(max_age), MAX_COOKIE_SECONDS)
     for name, value in cookies.items():
         response.set_cookie(
             key=name,
