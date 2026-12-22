@@ -105,6 +105,10 @@ COST_DISPLAY_DECIMALS = 3
 MODEL_PRICING_PER_MILLION: dict[str, dict[str, float]] = {
     "us.anthropic.claude-sonnet-5": {"input": 3.0, "output": 15.0},
     "global.anthropic.claude-sonnet-5-5": {"input": 2.0, "output": 10.0},
+    "global.anthropic.claude-sonnet-5-6": {"input": 2.0, "output": 10.0},
+    "us.anthropic.claude-sonnet-5-6": {"input": 2.2, "output": 11.0},
+    "global.anthropic.claude-opus-5-6": {"input": 4.0, "output": 20.0},
+    "us.anthropic.claude-opus-5-6": {"input": 4.4, "output": 22.0},
     "us.anthropic.claude-sonnet-4-6": {"input": 3.0, "output": 15.0},
     "us.anthropic.claude-sonnet-4-5": {"input": 3.0, "output": 15.0},
     "us.anthropic.claude-haiku-4-5": {"input": 1.0, "output": 5.0},

@@ -21,6 +21,8 @@ logger = logging.getLogger("routes_config")
 router = APIRouter(prefix="/api/config", tags=["config"])
 
 MODELS = [
+    "Claude 5.6 Opus",
+    "Claude 5.6 Sonnet",
     "Claude 5.5 Opus",
     "Claude 5.5 Sonnet",
     "Claude 5.0 Sonnet",

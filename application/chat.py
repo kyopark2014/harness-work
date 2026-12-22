@@ -4,6 +4,7 @@ import logging
 import sys
 import info
 import utils
+import bedrock_data_retention
 
 from langchain_aws import ChatBedrock
 from botocore.config import Config
@@ -87,6 +88,12 @@ def get_chat(extended_thinking=None):
 
     STOP_SEQUENCE = "\n\nHuman:" 
                           
+    if bedrock_data_retention.requires_aws_review(modelId):
+        bedrock_data_retention.ensure_fable_data_retention(
+            modelId,
+            bedrock_region=bedrock_region,
+        )
+
     # bedrock   
     boto3_bedrock = boto3.client(
         service_name='bedrock-runtime',
