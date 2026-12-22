@@ -28,7 +28,9 @@ import { UserIdModal } from "./components/UserIdModal";
 import {
   SIDEBAR_W_DEFAULT,
   clampSidebarWidth,
+  getSidebarCollapsed,
   getSidebarWidth,
+  setSidebarCollapsed as persistSidebarCollapsed,
   setSidebarWidth as persistSidebarWidth,
 } from "./sidebarSettings";
 
@@ -63,6 +65,10 @@ export default function App() {
   const [tasksReady, setTasksReady] = useState(false);
   const [drawer, setDrawer] = useState<DrawerKind>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => getSidebarCollapsed());
+  const [isMobileViewport, setIsMobileViewport] = useState(
+    () => window.innerWidth <= MOBILE_BREAKPOINT_PX,
+  );
   const [sidebarWidth, setSidebarWidth] = useState(() => getSidebarWidth());
   const [sidebarResizing, setSidebarResizing] = useState(false);
   const sidebarWidthRef = useRef(sidebarWidth);
@@ -248,7 +254,9 @@ export default function App() {
 
   useEffect(() => {
     function onResize() {
-      if (window.innerWidth > MOBILE_BREAKPOINT_PX) setSidebarOpen(false);
+      const mobile = window.innerWidth <= MOBILE_BREAKPOINT_PX;
+      setIsMobileViewport(mobile);
+      if (!mobile) setSidebarOpen(false);
     }
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
@@ -285,6 +293,24 @@ export default function App() {
     setSidebarWidth(SIDEBAR_W_DEFAULT);
     persistSidebarWidth(SIDEBAR_W_DEFAULT);
   }, []);
+
+  const hideDesktopSidebar = useCallback(() => {
+    setSidebarCollapsed(true);
+    persistSidebarCollapsed(true);
+  }, []);
+
+  const showDesktopSidebar = useCallback(() => {
+    setSidebarCollapsed(false);
+    persistSidebarCollapsed(false);
+  }, []);
+
+  const handleMenuClick = useCallback(() => {
+    if (window.innerWidth > MOBILE_BREAKPOINT_PX) {
+      showDesktopSidebar();
+      return;
+    }
+    setSidebarOpen(true);
+  }, [showDesktopSidebar]);
 
   async function handleLogin(username: string, password: string) {
     setBootError(null);
@@ -721,7 +747,7 @@ export default function App() {
 
   return (
     <div
-      className={`app-shell${sidebarOpen ? " sidebar-open" : ""}${sidebarResizing ? " is-resizing-sidebar" : ""}`}
+      className={`app-shell${sidebarOpen ? " sidebar-open" : ""}${sidebarCollapsed ? " sidebar-collapsed" : ""}${sidebarResizing ? " is-resizing-sidebar" : ""}`}
       style={{ ["--sidebar-width" as string]: `${sidebarWidth}px` }}
     >
       {sidebarOpen && (
@@ -763,6 +789,7 @@ export default function App() {
         sidebarResizing={sidebarResizing}
         onSidebarResizeStart={onSidebarResizeStart}
         onSidebarResizeReset={onSidebarResizeReset}
+        onCollapse={hideDesktopSidebar}
       />
       <div className="main-panel">
         <ChatThread
@@ -772,7 +799,8 @@ export default function App() {
           streamText={activeStream.streamText}
           streamEvents={activeStream.streamEvents}
           taskTitle={activeTask?.title ?? "New task"}
-          onMenuClick={() => setSidebarOpen(true)}
+          onMenuClick={handleMenuClick}
+            sidebarHidden={!isMobileViewport && sidebarCollapsed}
           footer={
             <ChatInput
               disabled={!activeTask || messagesLoading}
