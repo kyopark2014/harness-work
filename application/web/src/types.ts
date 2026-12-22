@@ -12,6 +12,8 @@ export interface Task {
   pinned: boolean;
   created_at: string;
   updated_at: string;
+  /** Present on search hits when a message matched the query. */
+  snippet?: string | null;
 }
 
 export interface ToolEvent {

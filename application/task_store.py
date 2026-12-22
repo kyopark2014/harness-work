@@ -16,6 +16,7 @@ Local) and the tables are created automatically on startup.
 
 from __future__ import annotations
 
+import unicodedata
 import json
 import logging
 import os
@@ -341,6 +342,79 @@ def list_tasks(user_id: str, limit: int = 100) -> list[dict[str, Any]]:
         reverse=True,
     )
     return tasks[:limit]
+
+
+_SEARCH_QUERY_MAX_LEN = 200
+_SEARCH_SNIPPET_RADIUS = 42
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _search_snippet(text: str, query: str, radius: int = _SEARCH_SNIPPET_RADIUS) -> str:
+    raw = " ".join((text or "").split())
+    if not raw:
+        return ""
+    idx = raw.casefold().find(query.casefold())
+    if idx < 0:
+        snippet = raw[: radius * 2]
+        return snippet + ("…" if len(raw) > len(snippet) else "")
+    start = max(0, idx - radius)
+    end = min(len(raw), idx + len(query) + radius)
+    snippet = raw[start:end]
+    if start > 0:
+        snippet = "…" + snippet
+    if end < len(raw):
+        snippet = snippet + "…"
+    return snippet
+
+
+def search_tasks(
+    user_id: str,
+    query: str,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """Find tasks whose title or message content contains ``query``."""
+    normalized = unicodedata.normalize("NFC", (query or "").strip())
+    if not normalized:
+        return []
+    if len(normalized) > _SEARCH_QUERY_MAX_LEN:
+        normalized = normalized[:_SEARCH_QUERY_MAX_LEN]
+    safe_limit = max(1, min(int(limit or 50), 100))
+    items = _query_all(
+        _tasks(),
+        KeyConditionExpression=Key("user_id").eq(user_id),
+        ConsistentRead=True,
+    )
+    tasks = [_item_to_task(i) for i in items]
+    tasks.sort(
+        key=lambda t: (t["pinned"], t["updated_at"] or "", t["created_at"] or ""),
+        reverse=True,
+    )
+    needle = normalized.casefold()
+    results: list[dict[str, Any]] = []
+    for task in tasks:
+        title_hit = needle in str(task.get("title") or "").casefold()
+        snippet = ""
+        try:
+            messages = list_messages(task["id"], user_id)
+        except Exception:
+            messages = []
+        for message in reversed(messages):
+            content = str(message.get("content") or "")
+            if needle in content.casefold():
+                snippet = _search_snippet(content, normalized)
+                break
+        if not title_hit and not snippet:
+            continue
+        hit = dict(task)
+        if snippet:
+            hit["snippet"] = snippet
+        results.append(hit)
+        if len(results) >= safe_limit:
+            break
+    return results
 
 
 def get_task(task_id: str, user_id: str | None = None) -> dict[str, Any] | None:
