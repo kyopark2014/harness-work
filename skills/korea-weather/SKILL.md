@@ -69,10 +69,17 @@ else
 fi
 ```
 
-JSON 상세 결과:
+주소 JSON 상세 결과 (`recall_home_location.py` 전용):
 
 ```bash
 python /home/.agents/skills/s3/korea-weather/scripts/recall_home_location.py --json
+```
+
+날씨 JSON 상세 결과:
+
+```bash
+python /home/.agents/skills/s3/korea-weather/scripts/get_weather.py "서울 서초구 반포3동" --json
+python /home/.agents/skills/s3/korea-weather/scripts/get_weather.py --stnid 109 --json
 ```
 
 ### 현재 위치 별칭(스크립트 내부 memory→IP)
@@ -132,6 +139,10 @@ print(result.stdout)
 
 # 지역 지정
 result = subprocess.run(["python", WEATHER, "강남구"], capture_output=True, text=True)
+print(result.stdout)
+
+# 구조화 JSON이 필요할 때만 --json
+result = subprocess.run(["python", WEATHER, "강남구", "--json"], capture_output=True, text=True)
 print(result.stdout)
 
 # stnId
