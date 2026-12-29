@@ -1,6 +1,7 @@
-export function formatBrandTitle(projectName: string, userId?: string | null): string {
-  const cleaned = projectName.replace(/-/g, " ").trim();
-  const base = !cleaned ? "Agent" : cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+const BRAND_TITLE = "Harness Work";
+
+// The display title is fixed; projectName stays an infrastructure identifier.
+export function formatBrandTitle(_projectName: string, userId?: string | null): string {
   const id = userId?.trim();
-  return id ? `${base} (${id})` : base;
+  return id ? `${BRAND_TITLE} (${id})` : BRAND_TITLE;
 }
