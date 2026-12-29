@@ -14,6 +14,7 @@ from botocore.exceptions import ClientError
 logger = logging.getLogger(__name__)
 
 DEFAULT_EVALUATORS = [
+    "Builtin.FailureAnalysis",
     "Builtin.Helpfulness",
     "Builtin.GoalSuccessRate",
     "Builtin.ToolSelectionAccuracy",
