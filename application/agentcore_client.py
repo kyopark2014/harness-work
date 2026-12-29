@@ -766,7 +766,9 @@ _NODE_INSTALL_COMMAND = (
 _node_ready_sessions: set[str] = set()
 
 
-def ensure_node_installed(client, harness_arn: str, session_id: str) -> None:
+def ensure_node_installed(
+    client, harness_arn: str, session_id: str, trace_baggage: str
+) -> None:
     """Install nodejs/npm in the harness session once (best effort, never raises)."""
     if session_id in _node_ready_sessions:
         return
@@ -776,6 +778,7 @@ def ensure_node_installed(client, harness_arn: str, session_id: str) -> None:
             # invoked directly" 로 거부된다. InvokeAgentRuntimeCommand 에는 harness ARN 을 그대로 넘긴다.
             agentRuntimeArn=harness_arn,
             runtimeSessionId=session_id,
+            baggage=trace_baggage,
             body={"command": _NODE_INSTALL_COMMAND, "timeout": 300},
         )
         exit_code = None
@@ -846,6 +849,8 @@ def run_harness(
 
     # Prefer per-call session (React task id); fall back to module default.
     session_id = (runtime_session_id or "").strip() or globals()["runtime_session_id"]
+    # Traces (and AgentCore Evaluations) are grouped by task.
+    trace_baggage = f"session.id={session_id}"
     # Keep actor_id unchanged (must match KB owner / S3 key). Only sanitize the
     # projectName fallback for ActorId character constraints.
     resolved_actor = (actor_id or "").strip()
@@ -911,6 +916,7 @@ def run_harness(
         invoke_kwargs = {
             "harnessArn": harness_arn,
             "runtimeSessionId": session_id,
+            "baggage": trace_baggage,
             "actorId": resolved_actor,
             "model": model_cfg,
             "systemPrompt": system_prompt,
@@ -926,7 +932,7 @@ def run_harness(
         if tools:
             invoke_kwargs["tools"] = tools
 
-        ensure_node_installed(client, harness_arn, session_id)
+        ensure_node_installed(client, harness_arn, session_id, trace_baggage)
 
         response = client.invoke_harness(**invoke_kwargs)
 
