@@ -42,7 +42,7 @@ def _default_session_storage_dir() -> str:
 
     - ECS: ``/mnt/app-data`` (S3 Files prefix ``app-data/``) for graph and
       settings (tasks/messages live in DynamoDB). Skills are loaded via S3 API, not this mount.
-    - Harness runtime: ``/mnt/workspace`` is the storage bucket root.
+    - Harness runtime: ``/mnt/workspace`` is the ``users/{sid}/`` s3BucketMount.
     """
     for candidate in ("/mnt/app-data", "/mnt/workspace"):
         if os.path.isdir(candidate):
@@ -52,21 +52,130 @@ def _default_session_storage_dir() -> str:
 
 SESSION_STORAGE_DIR = os.environ.get("SESSION_STORAGE_DIR") or _default_session_storage_dir()
 
-# Empty when the S3 Files mount is the storage bucket root.
+# The Harness workspace is an AgentCore ``s3BucketMount`` of
+# ``users/{runtimeSessionId}/``. ECS reaches those objects through the S3 API.
 S3_FILES_SESSION_PREFIX = ""
 
 
+def _session_id_key() -> bytes:
+    """Server-side key so a session id cannot be derived from a user id alone."""
+    import hashlib
+    import hmac
+
+    try:
+        from application import session_cookie
+    except ImportError:
+        import session_cookie  # type: ignore
+
+    return hmac.new(
+        session_cookie.get_signing_key(), b"runtime-session-id/v1", hashlib.sha256
+    ).digest()
+
+
+def workspace_session_id(user_id: str | None) -> str:
+    """Per-user AgentCore ``runtimeSessionId`` (36 chars, passes the 33+ rule).
+
+    The Harness ``s3BucketMount`` prefix is ``users/{runtimeSessionId}/``, so this
+    id *is* the mount boundary: one user, one prefix. It is keyed with a server
+    secret (HMAC) so knowing a user id does not let anyone compute it.
+    """
+    import hashlib
+    import hmac
+    import uuid
+
+    segment = (sanitize_user_path_segment(user_id) or "default").lower()
+    digest = hmac.new(
+        _session_id_key(), f"session:{segment}".encode("utf-8"), hashlib.sha256
+    ).digest()
+    return str(uuid.UUID(bytes=digest[:16], version=5))
+
+
+def workspace_object_prefix(user_id: str | None) -> str:
+    """S3 key prefix (with trailing slash) of the user's Harness mount."""
+    return f"users/{workspace_session_id(user_id)}/"
+
+
 def session_object_key(*parts: str) -> str:
-    """Join an object key on the session mount, omitting an empty prefix."""
-    bits: list[str] = []
-    prefix = (S3_FILES_SESSION_PREFIX or "").strip("/")
-    if prefix:
-        bits.append(prefix)
+    """Key of an object on the Harness mount: ``users/{sid}/{user}/...``.
+
+    ``parts[0]`` must be the user path segment.
+    """
+    cleaned: list[str] = []
     for part in parts:
-        piece = str(part or "").strip("/")
-        if piece:
-            bits.append(piece)
-    return "/".join(bits)
+        text = str(part or "").strip("/")
+        if text:
+            cleaned.append(text)
+    if not cleaned:
+        return ""
+    return workspace_object_prefix(cleaned[0]) + "/".join(cleaned)
+
+
+_GRAPH_MIRROR_SKIP_DIR_NAMES = frozenset({"cache", "__pycache__"})
+
+
+def sync_user_graph_to_runtime_storage(user_id: str | None) -> dict[str, int]:
+    """Mirror ``{user}/graph/`` onto the user's runtime mount via the S3 API.
+
+    ECS writes the Conversation Map under ``/mnt/app-data/{user}/graph``. The
+    runtime only mounts ``users/{sid}/``, so ``recall_graph_memory`` would see no
+    graph unless it is copied to ``users/{sid}/{user}/graph/``.
+    """
+    segment = sanitize_user_path_segment(user_id)
+    if not segment:
+        return {"uploaded": 0, "deleted": 0}
+    graph_root = get_user_graph_dir(user_id)
+    if not os.path.isfile(os.path.join(graph_root, "out", "graph.json")):
+        return {"uploaded": 0, "deleted": 0}
+    try:
+        cfg = load_config()
+    except Exception:
+        cfg = {}
+    bucket = (cfg.get("s3_bucket") if isinstance(cfg, dict) else None) or globals().get(
+        "s3_bucket"
+    )
+    region = (cfg.get("region") if isinstance(cfg, dict) else None) or globals().get(
+        "bedrock_region", "us-west-2"
+    )
+    if not bucket:
+        logger.warning("skip graph→runtime mirror: s3_bucket not configured")
+        return {"uploaded": 0, "deleted": 0}
+
+    dest_prefix = session_object_key(segment, "graph") + "/"
+    local: dict[str, str] = {}
+    for dirpath, dirnames, filenames in os.walk(graph_root):
+        dirnames[:] = [d for d in dirnames if d not in _GRAPH_MIRROR_SKIP_DIR_NAMES]
+        for name in filenames:
+            abs_path = os.path.join(dirpath, name)
+            rel = os.path.relpath(abs_path, graph_root).replace(os.sep, "/")
+            local[rel] = abs_path
+
+    uploaded = deleted = 0
+    with _without_env_proxies():
+        s3 = boto3.client("s3", region_name=region)
+        for rel, abs_path in sorted(local.items()):
+            try:
+                s3.upload_file(abs_path, bucket, f"{dest_prefix}{rel}")
+                uploaded += 1
+            except Exception as e:
+                logger.warning("graph mirror failed %s: %s", rel, e)
+        try:
+            stale: list[str] = []
+            paginator = s3.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=bucket, Prefix=dest_prefix):
+                for obj in page.get("Contents") or []:
+                    rel = obj["Key"][len(dest_prefix):]
+                    if rel and rel not in local:
+                        stale.append(obj["Key"])
+            for key in stale:
+                s3.delete_object(Bucket=bucket, Key=key)
+                deleted += 1
+        except Exception as e:
+            logger.warning("graph mirror cleanup failed: %s", e)
+    logger.info(
+        "Mirrored graph → s3://%s/%s (uploaded=%d deleted=%d)",
+        bucket, dest_prefix, uploaded, deleted,
+    )
+    return {"uploaded": uploaded, "deleted": deleted}
 
 
 def load_config():
@@ -249,7 +358,7 @@ def get_user_skills_dir(user_id: str | None) -> str:
     """Logical local path for user skills (Harness runtime mount only).
 
     Web UI discovers skill-creator skills via S3
-    (``agentcore-sessions/{user}/skills/``), not under app-data.
+    (``users/{sid}/{user}/skills/``), not under app-data.
     """
     segment = sanitize_user_path_segment(user_id) or "default"
     # Prefer workspace mount when present (runtime); else app-data is unused
@@ -441,7 +550,7 @@ def save_user_settings(user_id: str | None, **updates: object) -> dict[str, obje
 
 
 def is_knowledge_graph_enabled(user_id: str | None) -> bool:
-    """True when Knowledge Graph feature is on (default)."""
+    """True when Conversation Map feature is on (default)."""
     return bool(load_user_settings(user_id).get("knowledge_graph_enabled", True))
 
 
@@ -454,7 +563,7 @@ def is_hybrid_graph_search_enabled() -> bool:
 
 
 def get_graph_pattern(user_id: str | None) -> str:
-    """Selected Knowledge Graph HTML pattern (pattern1|pattern2|pattern3)."""
+    """Selected Conversation Map HTML pattern (pattern1|pattern2|pattern3)."""
     return normalize_graph_pattern(
         load_user_settings(user_id).get("graph_pattern", DEFAULT_GRAPH_PATTERN)
     )

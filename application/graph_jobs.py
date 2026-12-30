@@ -202,14 +202,14 @@ def ensure_graph_job(user_id: str, *, force: bool = False) -> dict[str, Any]:
         from application import utils
 
         if not utils.is_knowledge_graph_enabled(user_id):
-            logger.info("Knowledge Graph disabled for %s — skip ensure_graph_job", user_id)
+            logger.info("Conversation Map disabled for %s — skip ensure_graph_job", user_id)
             return {
                 "status": "disabled",
                 "error": None,
                 "enabled": False,
             }
     except Exception:
-        logger.exception("Failed to read Knowledge Graph setting for %s", user_id)
+        logger.exception("Failed to read Conversation Map setting for %s", user_id)
 
     with _lock:
         state = _get_or_create(user_id)
@@ -303,6 +303,12 @@ def _run_pipeline(user_id: str, force: bool = False) -> None:
             subprocess.check_call(cmd, cwd=str(_GRAPH_DIR), env=env)
         fingerprint = _compute_source_fingerprint(user_id)
         _save_fingerprint(user_id, fingerprint)
+        try:
+            from application import utils as _app_utils
+
+            _app_utils.sync_user_graph_to_runtime_storage(user_id)
+        except Exception:
+            logger.exception("graph → runtime storage mirror failed for %s", user_id)
         with _lock:
             state = _get_or_create(user_id)
             now = _now()

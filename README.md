@@ -2,7 +2,7 @@
 
 AgentCore의 관리형 에이전트 하네스(Managed Agent Harness)는 사전 구축 작업을 단순한 설정(configuration)으로 대체합니다.
 
-이 저장소는 **인프라 프로비저닝(`installer.py`)** 과 **React + FastAPI UI(`application/`)** 로 구성됩니다. Harness는 VPC 모드 + Amazon S3 Files 마운트로 세션 스토리지를 붙이고, UI에서 고른 Skill·MCP·모델을 `InvokeHarness` 호출마다 override합니다. Web UI는 로컬 실행뿐 아니라 **Docker → ECR → ECS Fargate**(ALB + CloudFront)로도 배포합니다 (`strands-work`와 동일한 패턴).
+이 저장소는 **인프라 프로비저닝(`installer.py`)** 과 **React + FastAPI UI(`application/`)** 로 구성됩니다. Harness는 AgentCore Runtime V2 **`s3BucketMount`**(사용자별 `users/{runtimeSessionId}/`)로 `/mnt/workspace`를 붙이고, UI에서 고른 Skill·MCP·모델을 `InvokeHarness` 호출마다 override합니다. Web UI는 로컬 실행뿐 아니라 **Docker → ECR → ECS Fargate**(ALB + CloudFront)로도 배포합니다 (`strands-work`와 동일한 패턴).
 
 <img width="1000" alt="image" src="https://github.com/user-attachments/assets/9643d0eb-f0e5-4401-a571-2079536cab9e" />
 
@@ -11,14 +11,14 @@ AgentCore의 관리형 에이전트 하네스(Managed Agent Harness)는 사전 �
 - 모든 세션이 Firecracker microVM에서 격리 실행
 - 세션별 독립 파일시스템 & 셸
 - **Web UI 인증**: Amazon Cognito (`USER_PASSWORD_AUTH`) + HMAC 서명 세션 쿠키
-- **S3 Files**로 `/mnt/workspace` 영속 마운트 (VPC 필수)
+- **`s3BucketMount`**로 `/mnt/workspace` 사용자별 영속 마운트 (`users/{runtimeSessionId}/`, PUBLIC 네트워크)
 - **Skill**: Git(Anthropic 공식) 또는 S3 URI로 런타임에 주입
 - **MCP / Browser / Code Interpreter**: UI 선택 → `tools` 배열로 전달
 - **모델**: 사이드바 선택 → `model.bedrockModelConfig`로 호출마다 override
 - **채팅 첨부**: `+` 버튼으로 이미지(사진·화면 캡처) 첨부, 문서 RAG 업로드
 - **Knowledge Base**: S3 Vectors 기반 Bedrock KB (`docs/` 인제스션)
 - **doc-sharing skill**: 산출물을 S3에 올리고 CloudFront 다운로드 URL 반환 (구 artifact-share MCP / s3-sharing 대체)
-- **Knowledge Graph**: 채팅 이력(DynamoDB 태스크 스토어)에서 엔티티·관계를 추출해 사용자별 인터랙티브 HTML로 표시 (사이드바 브랜드 클릭)
+- **Conversation Map**: 채팅 이력(DynamoDB 태스크 스토어)에서 엔티티·관계를 추출해 사용자별 인터랙티브 HTML로 표시 (사이드바 브랜드 클릭)
 
 AWS 오픈소스 에이전트 프레임워크 [Strands Agents](https://strandsagents.com/docs/user-guide/quickstart/python/)로 구동됩니다.
 
@@ -27,11 +27,11 @@ AWS 오픈소스 에이전트 프레임워크 [Strands Agents](https://strandsag
 
 ## Operation Architecture
 
-로컬 UI는 Strands SDK를 직접 실행하지 않습니다. `installer.py`가 Control Plane에서 Harness·Memory·VPC·S3 Files를 만들고, Web UI를 ECS에 배포하면 CloudFront URL로 접속합니다. `run_harness`가 Data Plane `InvokeHarness`로 호출합니다.
+로컬 UI는 Strands SDK를 직접 실행하지 않습니다. `installer.py`가 Control Plane에서 Harness(`s3BucketMount`)·Memory·VPC·ECS용 S3 Files를 만들고, Web UI를 ECS에 배포하면 CloudFront URL로 접속합니다. `run_harness`가 Data Plane `InvokeHarness`로 호출합니다.
 
 ```mermaid
 flowchart TB
-  INST[installer.py] -->|CreateHarness + VPC + S3 Files| H[AgentCore Harness]
+  INST[installer.py] -->|CreateHarness + s3BucketMount| H[AgentCore Harness]
   INST --> Mem[AgentCore Memory]
   INST --> KB[Bedrock KB<br/>S3 Vectors]
   INST --> KbMcp[KB MCP + IAM Gateway]
@@ -42,7 +42,7 @@ flowchart TB
   INST --> CFUI[CloudFront UI]
   Mem --> H
   KbMcp -->|agentcore_gateway| H
-  S3 -->|S3 Files Access Point<br/>mount /mnt/workspace| H
+  S3 -->|s3BucketMount users/{sid}/<br/>mount /mnt/workspace| H
   S3 -->|docs/ data source| KB
   VPC --> H
   VPC --> ECS
@@ -60,7 +60,7 @@ flowchart TB
     Skills[S3/Git skills]
     BuiltIn[shell · file_operations]
     Remote[remote_mcp · browser · code]
-    FS["/mnt/workspace S3 Files"]
+    FS["/mnt/workspace s3BucketMount"]
     Loop --> Model
     Loop --> Skills
     Loop --> BuiltIn
@@ -115,7 +115,7 @@ python uninstaller.py
 | Dockerfile | multi-stage: Node로 React 빌드 → Python/uvicorn :8501 |
 | `ecs_web.py` | ECR · ECS Fargate · ALB · UI 전용 CloudFront |
 | `APP_CONFIG_JSON` | ECS 태스크 환경변수 → entrypoint가 `application/config.json`에 기록 |
-| S3 Files | ECS는 **별도** `app-data/` FS를 `/mnt/app-data`에 마운트 (graph·settings; 태스크·메시지는 DynamoDB). Harness는 `agentcore-sessions/` → `/mnt/workspace`. Skills는 S3 API |
+| S3 Files | ECS는 **별도** `app-data/` FS를 `/mnt/app-data`에 마운트 (graph·settings; 태스크·메시지는 DynamoDB). Harness는 `s3BucketMount`(`users/{runtimeSessionId}/`) → `/mnt/workspace`. Skills는 S3 API |
 | Cognito | User Pool + App Client (`USER_PASSWORD_AUTH`) · HMAC 세션 쿠키 |
 
 ### Cognito / 세션
@@ -224,89 +224,60 @@ Web UI의 태스크·메시지는 사용자별 SQLite 파일(S3 Files 동기화)
 - `projectName`은 `application/config.json`에서 읽고 `TASK_DB_PROJECT` 환경변수로 덮어쓸 수 있습니다. 테이블 이름은 `TASKS_TABLE` / `MESSAGES_TABLE`로도 지정할 수 있습니다.
 - `installer.py`가 테이블을 만들고 ECS task role에 권한을 붙입니다 (`create_task_store_tables`, `attach_ecs_task_store_policy`). 이것만 실행하려면 `python installer.py --task-store-only`. `uninstaller.py`는 두 테이블도 삭제합니다.
 - 로컬: `run_local.sh`가 DynamoDB Local(Docker, :8000)을 띄우고 `DYNAMODB_ENDPOINT_URL`을 설정하며, endpoint가 있거나 `TASK_STORE_AUTO_CREATE=1`이면 시작 시 테이블을 자동 생성합니다.
-- Knowledge Graph 파이프라인은 실행마다 DynamoDB에서 임시 SQLite를 export해 읽습니다. 메시지 payload는 항목당 약 180KB로 제한됩니다.
+- Conversation Map 파이프라인은 실행마다 DynamoDB에서 임시 SQLite를 export해 읽습니다. 메시지 payload는 항목당 약 180KB로 제한됩니다.
 - 테스트: `DYNAMODB_ENDPOINT_URL=http://localhost:8000 python -m unittest application.test_task_store` (미설정 시 skip).
 
-## S3 Files + VPC 설정
+## Harness 워크스페이스: `s3BucketMount`
 
-S3 Files 마운트는 **VPC 네트워크 모드**가 필요합니다. `s3_files_vpc.py`가 VPC(public/private + NAT)·**두 개의** S3 Files 파일시스템·Access Point·보안 그룹을 만듭니다.
+Harness의 `/mnt/workspace`는 S3 Files가 아니라 AgentCore Runtime V2 **`s3BucketMount`**입니다 (Mountpoint for S3 방식, NFS·VPC 불필요). 마운트 prefix에 `{runtimeSessionId}`를 넣어 **세션(=사용자)마다 다른 prefix**만 보입니다.
 
-| FS prefix | 마운트 | 소비자 | 내용 |
-|-----------|--------|--------|------|
-| `agentcore-sessions/` | `/mnt/workspace` | Harness runtime | artifacts, skill-creator skills |
-| `app-data/` | `/mnt/app-data` | ECS Web UI only | graph, settings (태스크·메시지는 DynamoDB) |
+| 구분 | 위치 | 소비자 | 내용 |
+|------|------|--------|------|
+| Harness workspace | `s3://{bucket}/users/{runtimeSessionId}/` → `/mnt/workspace` | Harness runtime | artifacts, skills, graph (`{user}/...`) |
+| ECS app-data | S3 Files `/mnt/app-data` | ECS Web UI only | graph, settings (태스크·메시지는 DynamoDB) |
 
-Harness IAM은 `app-data/*`에 Deny가 걸려 있어 에이전트가 채팅 DB를 읽을 수 없습니다. UI의 user skills 목록은 `agentcore-sessions/{user}/skills/`를 **S3 API**로 조회합니다.
+- `runtimeSessionId`는 `workspace_session_id(user)`(HMAC → UUIDv5, 36자)로 **사용자별 고정값**입니다. `InvokeHarness`의 세션 ID가 곧 마운트 경계이므로 같은 사용자의 모든 태스크가 같은 workspace를 공유하고, 대화 이력도 사용자 단위로 이어집니다.
+- IAM은 `aws:AgentCoreRuntimeSourceSid` 조건으로 `users/${sid}/*`만 허용합니다 (`SessionMountList`, `SessionMountObjects`).
+- Mountpoint 제약: rename·append·in-place 수정 불가 (새 파일로 쓰기).
+- ECS는 S3 API로 `users/{sid}/{user}/...`에 접근합니다 (`utils.session_object_key()`). Conversation Map 결과는 `sync_user_graph_to_runtime_storage()`가 `users/{sid}/{user}/graph/`로 복사합니다.
+- CloudFront 공유 키(`{user}/artifacts/`, `images/`, `docs/`)는 버킷 루트에 있고, doc-sharing skill이 `PutObject`로 게시합니다.
+- Harness IAM은 `app-data/*`에 Deny가 걸려 있어 에이전트가 채팅 DB를 읽을 수 없습니다.
+- **마이그레이션 없음**: 기존 `agentcore-sessions/`·`{user}/skills` 데이터는 `users/{sid}/{user}/...`로 옮기지 않습니다.
 
 ### 프로비저닝 흐름 (`installer.py`)
 
 ```python
-# installer.py main (요약)
-s3_bucket_name = create_s3_bucket()          # versioning=Enabled (S3 Files 요구)
+s3_bucket_name = create_s3_bucket()
 upload_skills_to_s3(s3_bucket_name)         # skills/ → s3://{bucket}/skills/
-# … Knowledge Base (S3 Vectors + docs/ data source) …
-execution_role_arn = create_harness_execution_role()
-# … Memory …
+execution_role_arn = create_harness_execution_role()   # SessionMount* IAM 포함
 
 provisioner = S3FilesVpcProvisioner(...)
-vpc_info = provisioner.ensure_vpc()
-s3_files_info = provisioner.create_s3_files_session_storage(
-    vpc_info, s3_bucket_name, execution_role_arn, execution_role_name
-)
-app_data_info = provisioner.create_s3_files_app_data_storage(
-    vpc_info, s3_bucket_name, mount_sg_id=s3_files_info["mount_sg_id"]
-)
+vpc_info = provisioner.ensure_vpc()                    # ECS용 VPC
+app_data_info = provisioner.create_s3_files_app_data_storage(vpc_info, s3_bucket_name)
 harness_info = create_or_get_harness(
-    execution_role_arn, agent_memory_arn, s3_files_info=s3_files_info
+    execution_role_arn, agent_memory_arn, s3_bucket_name=s3_bucket_name
 )
-# ECS mounts app_data_info only (not session FS)
 ```
 
-### Harness `environment` (VPC + 마운트)
+### Harness `environment`
 
 ```python
-# s3_files_vpc.build_harness_runtime_environment
+# s3_files_vpc.build_harness_runtime_environment(bucket)
 {
     "agentCoreRuntimeEnvironment": {
-        "lifecycleConfiguration": {
-            "idleRuntimeSessionTimeout": 600,
-            "maxLifetime": 14400,
-        },
-        "networkConfiguration": {
-            "networkMode": "VPC",
-            "networkModeConfig": {
-                "subnets": ["subnet-private-a", "subnet-private-b"],
-                "securityGroups": ["sg-harness-runtime"],
-            },
-        },
+        "lifecycleConfiguration": {"idleRuntimeSessionTimeout": 600, "maxLifetime": 14400},
+        "networkConfiguration": {"networkMode": "PUBLIC"},
         "filesystemConfigurations": [
             {
-                "s3FilesAccessPoint": {
-                    "accessPointArn": "arn:aws:s3files:...:access-point/fsap-...",
+                "s3BucketMount": {
+                    "bucket": "<bucket>",
+                    "prefix": "users/{runtimeSessionId}/",
                     "mountPath": "/mnt/workspace",
                 }
             }
         ],
     }
 }
-```
-
-`CreateHarness` / `UpdateHarness` 호출 시:
-
-```python
-# installer.create_or_get_harness (요약)
-environment = s3_files_vpc.build_harness_runtime_environment(s3_files_info)
-
-agentcore_control_client.create_harness(
-    harnessName=harness_api_name,
-    executionRoleArn=execution_role_arn,
-    # … model, tools, memory …
-    environment=environment,
-    environmentVariables={
-        "LOG_LEVEL": "info",
-        "SESSION_STORAGE_DIR": "/mnt/workspace",
-    },
-)
 ```
 
 ### 실행 역할에 필요한 권한 (요지)
@@ -316,27 +287,21 @@ agentcore_control_client.create_harness(
 | Bedrock | `bedrock:InvokeModel`, `InvokeModelWithResponseStream` |
 | AgentCore | `bedrock-agentcore:*` |
 | Skill S3 | `s3:ListBucket` / `s3:GetObject` on skills bucket |
-| **VPC ECR pull** | `ecr:GetAuthorizationToken`, `ecr:BatchGetImage`, `GetDownloadUrlForLayer` on `repository/harness-*` |
-| **S3 Files** | `s3files:ClientMount`, `ClientWrite`, `ClientRootAccess`, `GetAccessPoint`, `ListMountTargets` |
+| **세션 마운트** | `s3:ListBucket` (prefix `users/${aws:AgentCoreRuntimeSourceSid}/*`), `s3:Get/Put/DeleteObject`, `AbortMultipartUpload` on `users/${aws:AgentCoreRuntimeSourceSid}/*` |
 
-VPC 모드에서 managed harness 이미지(`…dkr.ecr…/harness-<region>:latest`)를 못 받으면 `Runtime health check failed`가 납니다. ECR 권한이 필수입니다.
-
-### config.json에 저장되는 S3 Files 관련 키
+### config.json에 저장되는 스토리지 관련 키
 
 ```json
 {
   "vpc_id": "vpc-…",
-  "s3_files_file_system_id": "fs-…",
-  "s3_files_access_point_arn": "arn:aws:s3files:…:access-point/fsap-…",
-  "s3_files_mount_path": "/mnt/workspace",
   "s3_files_app_data_file_system_id": "fs-…",
   "s3_files_app_data_access_point_arn": "arn:aws:s3files:…:access-point/fsap-…",
   "s3_files_app_data_mount_path": "/mnt/app-data",
-  "agent_runtime_vpc_subnets": ["subnet-…"],
-  "agent_runtime_security_groups": ["sg-…"],
   "HARNESS_ARN": "arn:aws:bedrock-agentcore:…:harness/…"
 }
 ```
+
+Harness workspace는 `s3BucketMount`라서 `s3_files_file_system_id` / `s3_files_access_point_arn` / `agent_runtime_vpc_*` 키는 더 이상 쓰지 않으며 installer가 제거합니다.
 
 ---
 
@@ -454,7 +419,7 @@ skill-creator가 만든 스킬은 사용자 세션 스토리지에 저장됩니�
 | 단계 | 경로 |
 |------|------|
 | 작성 위치 (런타임) | `/mnt/workspace/{user_id}/skills/<name>/` |
-| S3 Files 대응 | `s3://{bucket}/agentcore-sessions/{user_id}/skills/<name>/` |
+| 워크스페이스 위치 | `s3://{bucket}/users/{sid}/{user_id}/skills/<name>/` |
 | UI 목록 | 로컬 mount 또는 S3에서 `SKILL.md` 있는 디렉터리 스캔 |
 | Invoke 직전 | `materialize_user_skill_for_harness`가 **clean copy** 생성 |
 
@@ -532,7 +497,7 @@ pip3 install openpyxl
 | 항목 | 올바른 위치 |
 |------|-------------|
 | S3로 주입된 스킬 스크립트 | `/home/.agents/skills/s3/<skill-name>/…` |
-| 세션 영속 스토리지 | `/mnt/workspace` (S3 Files) |
+| 세션 영속 스토리지 | `/mnt/workspace` (`s3BucketMount`) |
 | 산출물 (PDF, DOCX, PNG 등) | `/mnt/workspace/{actor_id}/artifacts/` |
 
 - `$WORKING_DIR/skills/...`, `skills/...` 상대경로는 Harness에 **없습니다**.
@@ -764,8 +729,8 @@ response = client.invoke_harness(**invoke_kwargs)
 | **Memory** | AgentCore Memory (`agentCoreMemoryConfiguration`) |
 | **대화 윈도우** | `sliding_window`, 최근 50 메시지 |
 | **한도** | `maxIterations=100`, `maxTokens=50000`, `timeoutSeconds=1800` (30분) |
-| **네트워크** | `VPC` + private subnet + NAT |
-| **파일시스템** | S3 Files → `/mnt/workspace` |
+| **네트워크** | `PUBLIC` (`s3BucketMount`는 VPC 불필요) |
+| **파일시스템** | `s3BucketMount` (`users/{runtimeSessionId}/`) → `/mnt/workspace` |
 | **기본 tools** | exa, aws_knowledge, browser, code, **project_gateway** (`knowledge base` 항상 포함) |
 | **Skills** | CreateHarness 시 미설정 → Invoke 시 UI 선택으로 주입 (`doc-sharing` favorite 기본) |
 | **KB MCP** | Runtime + 프로젝트 Gateway target → `agentcore_gateway` |
@@ -896,9 +861,9 @@ flowchart LR
 
 ---
 
-## Knowledge Graph
+## Conversation Map
 
-대화·코퍼스에서 엔티티·관계를 추출해 사용자별 지식 그래프를 만들고, Web UI의 Knowledge Graph 모달에서 탐색합니다. 파이프라인·용어 상세는 [graph/README.md](./graph/README.md)를 참고하세요.
+대화·코퍼스에서 엔티티·관계를 추출해 사용자별 지식 그래프를 만들고, Web UI의 Conversation Map 모달에서 탐색합니다. 파이프라인·용어 상세는 [graph/README.md](./graph/README.md)를 참고하세요.
 
 ### Graph Extraction
 
@@ -944,7 +909,7 @@ flowchart LR
 | `s3_files_vpc.py` | VPC / S3 Files / harness `environment` 빌더 |
 | `skills/` | 로컬 스킬 소스 (→ S3 `skills/` 또는 Git) |
 | `MCP/` | knowledge-base Runtime MCP 소스 |
-| `graph/` | 채팅 이력 → Knowledge Graph 파이프라인 (`run_pipeline.py`) |
+| `graph/` | 채팅 이력 → Conversation Map 파이프라인 (`run_pipeline.py`) |
 | `application/server.py` | FastAPI + React SPA (`application/web`) |
 | `application/api/` | 세션 · 설정 · 태스크 · SSE 채팅 · **graph** API |
 | `application/session_cookie.py` | HMAC 서명 세션 쿠키 |
@@ -963,7 +928,7 @@ flowchart LR
            → skill / mcp_config / chat (선택값 → payload)
            → agentcore_client.run_harness
                  → InvokeHarness (skills · tools · model)
-                       → AgentCore Harness (VPC + /mnt/workspace)
+                       → AgentCore Harness (s3BucketMount /mnt/workspace)
 ```
 
 ---
@@ -974,8 +939,8 @@ flowchart LR
 |---|---|
 | Web UI 인증 | Cognito `USER_PASSWORD_AUTH` + HMAC 서명 세션 쿠키 |
 | 격리 실행 | Firecracker microVM |
-| IAM 실행 역할 | Bedrock · ECR · S3 · S3 Files 최소 권한 |
-| VPC | private subnet + NAT; S3 Files는 VPC 필수 |
+| IAM 실행 역할 | Bedrock · S3 · `aws:AgentCoreRuntimeSourceSid` 조건의 세션 마운트 최소 권한 |
+| VPC | private subnet + NAT (ECS app-data용 S3 Files; Harness는 PUBLIC) |
 | Memory | `actorId` 스코프 사용자 격리 |
 | Guardrail | Bedrock Guardrail (SEXUAL / PROMPT_ATTACK); ECS에서 `apply_guardrail` |
 
@@ -1060,7 +1025,7 @@ installer가 CloudWatch 대시보드를 생성합니다. GenAI Observability(트
 | 대시보드 | 이름 | 내용 |
 |----------|------|------|
 | 프로젝트 모니터링 | `{projectName}-monitoring` | Harness 호출·토큰·예상 비용 |
-| Bedrock 사용량 | `Bedrock-Usage-Dashboard` | 계정 `AWS/Bedrock` 메트릭 (공용) |
+| Bedrock 사용량 | `Bedrock-Usage-Dashboard` | 여러 리전의 `AWS/Bedrock` 사용량·추정 비용 (공용) |
 
 생성된 dashboard는 아래와 같습니다.
 
@@ -1211,7 +1176,7 @@ Agent 실행시 sidebar에서 task별로 session이 분리된 대화를 이어�
 
 <img width="1000" alt="image" src="https://github.com/user-attachments/assets/001d1b20-4632-414d-a420-e024cad51f06" />
 
-대화 corpus로부터 graph를 추출하여 생성한 Knowledge Graph 입니다.
+대화 corpus로부터 graph를 추출하여 생성한 Conversation Map 입니다.
 
 <img width="1000" alt="knowledge_graph" src="https://github.com/user-attachments/assets/e109e818-54d7-4835-9e72-7792bb6f3639" />
 

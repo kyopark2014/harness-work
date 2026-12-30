@@ -770,126 +770,6 @@ def _estimated_total_cost_expression() -> str:
     )
 
 
-def _bedrock_search_metric(
-    metric_name: str,
-    stat: str,
-    period: int,
-    metric_id: str = "e1",
-) -> list[list[dict[str, Any]]]:
-    """Build a CloudWatch SEARCH metric query for AWS/Bedrock ModelId metrics."""
-    return [
-        [
-            {
-                "expression": (
-                    f"SEARCH('{{{BEDROCK_NAMESPACE},ModelId}} "
-                    f'MetricName=\"{metric_name}\"\', '
-                    f"'{stat}', {period})"
-                ),
-                "id": metric_id,
-            }
-        ]
-    ]
-
-
-def build_bedrock_usage_dashboard_body(region: str) -> str:
-    """Build Bedrock-Usage-Dashboard JSON body with dynamic model discovery."""
-    widgets: list[dict[str, Any]] = [
-        {
-            "type": "text",
-            "x": 0,
-            "y": 0,
-            "width": 24,
-            "height": 2,
-            "properties": {
-                "markdown": (
-                    f"# {BEDROCK_USAGE_DASHBOARD_NAME}\n"
-                    f"**Region:** `{region}` | **Namespace:** `{BEDROCK_NAMESPACE}`\n\n"
-                    "모델 ID는 SEARCH 표현식으로 자동 탐색합니다."
-                ),
-            },
-        },
-        {
-            "type": "metric",
-            "x": 0,
-            "y": 2,
-            "width": 12,
-            "height": 6,
-            "properties": {
-                "title": "모델별 입력 토큰 (24h)",
-                "view": "pie",
-                "region": region,
-                "period": 86400,
-                "setPeriodToTimeRange": True,
-                "metrics": _bedrock_search_metric("InputTokenCount", "Sum", 86400),
-            },
-        },
-        {
-            "type": "metric",
-            "x": 12,
-            "y": 2,
-            "width": 12,
-            "height": 6,
-            "properties": {
-                "title": "모델별 출력 토큰 (24h)",
-                "view": "pie",
-                "region": region,
-                "period": 86400,
-                "setPeriodToTimeRange": True,
-                "metrics": _bedrock_search_metric("OutputTokenCount", "Sum", 86400),
-            },
-        },
-        {
-            "type": "metric",
-            "x": 0,
-            "y": 8,
-            "width": 24,
-            "height": 6,
-            "properties": {
-                "title": "모델별 API 호출 횟수",
-                "view": "timeSeries",
-                "stacked": False,
-                "region": region,
-                "period": 3600,
-                "metrics": _bedrock_search_metric("Invocations", "Sum", 3600),
-            },
-        },
-        {
-            "type": "metric",
-            "x": 0,
-            "y": 14,
-            "width": 12,
-            "height": 6,
-            "properties": {
-                "title": "모델별 지연 시간 (Average ms)",
-                "view": "timeSeries",
-                "stacked": False,
-                "region": region,
-                "period": 3600,
-                "metrics": _bedrock_search_metric("InvocationLatency", "Average", 3600),
-            },
-        },
-        {
-            "type": "metric",
-            "x": 12,
-            "y": 14,
-            "width": 12,
-            "height": 6,
-            "properties": {
-                "title": "모델별 오류 (Client + Server)",
-                "view": "timeSeries",
-                "stacked": True,
-                "region": region,
-                "period": 3600,
-                "metrics": [
-                    *_bedrock_search_metric("InvocationClientErrors", "Sum", 3600, "e1"),
-                    *_bedrock_search_metric("InvocationServerErrors", "Sum", 3600, "e2"),
-                ],
-            },
-        },
-    ]
-    return json.dumps({"widgets": widgets})
-
-
 def _estimated_cost_pie_metrics(
     agent_runtime_arn: str,
     project_name: str,
@@ -1610,22 +1490,18 @@ def build_dashboard_body(
 
 
 def create_bedrock_usage_dashboard(region: str) -> str | None:
-    """Create or update the Bedrock usage dashboard. Returns dashboard name."""
-    name = BEDROCK_USAGE_DASHBOARD_NAME
-    body = build_bedrock_usage_dashboard_body(region)
-
+    """Create or update Bedrock-Usage-Dashboard (multi-region usage and estimated cost)."""
     try:
-        client = boto3.client("cloudwatch", region_name=region)
-        client.put_dashboard(DashboardName=name, DashboardBody=body)
-        url = (
-            f"https://{region}.console.aws.amazon.com/cloudwatch/home"
-            f"?region={region}#dashboards/dashboard/{name}"
-        )
-        print(f"✓ Bedrock usage dashboard created: {name}")
-        print(f"  URL: {url}")
-        return name
-    except Exception as exc:
-        print(f"Error creating Bedrock usage dashboard: {exc}")
+        try:
+            from bedrock_usage_dashboard import publish
+        except ImportError:
+            from .bedrock_usage_dashboard import publish
+
+        publish(region)
+        logger.info("Updated dashboard %s", BEDROCK_USAGE_DASHBOARD_NAME)
+        return BEDROCK_USAGE_DASHBOARD_NAME
+    except Exception as e:
+        logger.warning("Failed to create %s: %s", BEDROCK_USAGE_DASHBOARD_NAME, e)
         return None
 
 

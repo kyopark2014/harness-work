@@ -1,4 +1,7 @@
-"""VPC + Amazon S3 Files provisioning for AgentCore Harness (agentic-work pattern)."""
+"""VPC + S3 Files (ECS app-data) provisioning and the Harness s3BucketMount config.
+
+The Harness workspace (/mnt/workspace) is an AgentCore ``s3BucketMount`` of
+``users/{runtimeSessionId}/``; S3 Files is only used for the ECS app-data mount."""
 
 from __future__ import annotations
 
@@ -1216,101 +1219,6 @@ class S3FilesVpcProvisioner:
         )
         time.sleep(wait_seconds)
 
-    def create_s3_files_session_storage(
-        self,
-        vpc_info: Dict[str, object],
-        s3_bucket_name: str,
-        harness_execution_role_arn: str,
-        harness_execution_role_name: str,
-    ) -> Dict[str, object]:
-        """Provision S3 Files and return harness VPC/mount settings."""
-        self.logger.info("Creating S3 Files session storage for Harness")
-        vpc_id = str(vpc_info["vpc_id"])
-        private_subnets = list(vpc_info.get("private_subnets") or [])
-        if not private_subnets:
-            raise RuntimeError("At least one private subnet is required for S3 Files")
-
-        s3_bucket_arn = f"arn:aws:s3:::{s3_bucket_name}"
-        sync_role_arn = self._get_or_create_sync_role(s3_bucket_arn)
-        file_system = self._get_or_create_file_system(
-            s3_bucket_arn,
-            sync_role_arn,
-            prefix=S3_FILES_SESSION_PREFIX,
-            name_tag=f"s3files-for-{self.project_name}",
-        )
-        file_system_id = file_system["file_system_id"]
-
-        harness_sg_id = self.create_security_group(
-            vpc_id=vpc_id,
-            group_name=f"harness-runtime-sg-for-{self.project_name}",
-            description=f"Security group for AgentCore Harness ({self.project_name})",
-        )
-        # Allow all egress so MCP / Bedrock work from private subnets via NAT.
-        try:
-            self.ec2.authorize_security_group_egress(
-                GroupId=harness_sg_id,
-                IpPermissions=[
-                    {
-                        "IpProtocol": "-1",
-                        "IpRanges": [{"CidrIp": "0.0.0.0/0"}],
-                    }
-                ],
-            )
-        except ClientError as e:
-            if e.response["Error"]["Code"] != "InvalidPermission.Duplicate":
-                self.logger.debug(f"  harness SG egress: {e}")
-
-        mount_sg_id = self.create_security_group(
-            vpc_id=vpc_id,
-            group_name=f"s3files-mount-sg-for-{self.project_name}",
-            description=f"S3 Files mount SG for {self.project_name}",
-            ingress_rules=[
-                {
-                    "IpProtocol": "tcp",
-                    "FromPort": 2049,
-                    "ToPort": 2049,
-                    "UserIdGroupPairs": [{"GroupId": harness_sg_id}],
-                }
-            ],
-        )
-        self._ensure_nfs_access(harness_sg_id, mount_sg_id)
-        self._ensure_mount_targets(file_system_id, private_subnets, [mount_sg_id])
-        access_point_arn = self._get_or_create_access_point(
-            file_system_id,
-            name_tag=f"s3files-ap-for-{self.project_name}",
-        )
-        self._put_file_system_policy(
-            file_system_id,
-            access_point_arn,
-            [harness_execution_role_arn],
-        )
-        self.attach_client_policy_to_role(
-            harness_execution_role_name,
-            file_system_id,
-            access_point_arn,
-        )
-
-        self.logger.info("✓ S3 Files session storage ready")
-        self.logger.info(f"  File system: {file_system_id}")
-        self.logger.info(f"  Access point: {access_point_arn}")
-        self.logger.info(f"  Mount path: {SESSION_STORAGE_MOUNT_PATH}")
-        self.logger.info(f"  Prefix: {S3_FILES_SESSION_PREFIX or '/'}")
-        self.logger.info(f"  Subnets: {', '.join(private_subnets)}")
-        self.logger.info(f"  Security group: {harness_sg_id}")
-
-        return {
-            "file_system_id": file_system_id,
-            "file_system_arn": file_system.get("file_system_arn", ""),
-            "access_point_arn": access_point_arn,
-            "mount_path": SESSION_STORAGE_MOUNT_PATH,
-            "prefix": S3_FILES_SESSION_PREFIX,
-            "vpc_id": vpc_id,
-            "subnets": private_subnets,
-            "security_groups": [harness_sg_id],
-            "mount_sg_id": mount_sg_id,
-            "harness_sg_id": harness_sg_id,
-        }
-
     def _copy_s3_prefix_if_missing(
         self, bucket: str, src_prefix: str, dst_prefix: str
     ) -> int:
@@ -1509,39 +1417,29 @@ class S3FilesVpcProvisioner:
         }
 
 
-def build_harness_runtime_environment(
-    s3_files_info: Optional[Dict[str, object]],
-) -> Dict:
-    """Build CreateHarness/UpdateHarness environment with VPC + S3 Files mount."""
-    lifecycle = {
-        "idleRuntimeSessionTimeout": 600,
-        "maxLifetime": 14400,
-    }
-    if not s3_files_info or not s3_files_info.get("access_point_arn"):
-        return {
-            "agentCoreRuntimeEnvironment": {
-                "lifecycleConfiguration": lifecycle,
-                "networkConfiguration": {"networkMode": "PUBLIC"},
-            }
-        }
+SESSION_MOUNT_PREFIX = "users/{runtimeSessionId}/"
 
+
+def build_harness_runtime_environment(s3_bucket_name: str) -> Dict:
+    """Build CreateHarness/UpdateHarness environment with an ``s3BucketMount``.
+
+    ``{runtimeSessionId}`` is replaced by AgentCore with the invoke's session id.
+    The ECS app uses one fixed id per user, so a session only sees
+    ``users/{its id}/`` of the bucket. PUBLIC network: no VPC / NFS needed.
+    """
     return {
         "agentCoreRuntimeEnvironment": {
-            "lifecycleConfiguration": lifecycle,
-            "networkConfiguration": {
-                "networkMode": "VPC",
-                "networkModeConfig": {
-                    "subnets": list(s3_files_info.get("subnets") or []),
-                    "securityGroups": list(s3_files_info.get("security_groups") or []),
-                },
+            "lifecycleConfiguration": {
+                "idleRuntimeSessionTimeout": 600,
+                "maxLifetime": 14400,
             },
+            "networkConfiguration": {"networkMode": "PUBLIC"},
             "filesystemConfigurations": [
                 {
-                    "s3FilesAccessPoint": {
-                        "accessPointArn": s3_files_info["access_point_arn"],
-                        "mountPath": s3_files_info.get(
-                            "mount_path", SESSION_STORAGE_MOUNT_PATH
-                        ),
+                    "s3BucketMount": {
+                        "bucket": s3_bucket_name,
+                        "prefix": SESSION_MOUNT_PREFIX,
+                        "mountPath": SESSION_STORAGE_MOUNT_PATH,
                     }
                 }
             ],

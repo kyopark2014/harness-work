@@ -20,7 +20,7 @@ pyyaml
 markdown>=3.5
 cryptography>=42.0.0
 
-# Knowledge Graph pipeline (graph/)
+# Conversation Map pipeline (graph/)
 graphifyy>=0.4.0
 python-dotenv>=1.0.0
 networkx>=3.0

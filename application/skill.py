@@ -147,7 +147,7 @@ def _parse_skill_md_text(raw: str) -> tuple[dict, str]:
 
 
 def _list_user_skills_from_s3(user_id: str | None) -> list[dict]:
-    """List skill-creator skills under s3://{bucket}/agentcore-sessions/{user}/skills/.
+    """List skill-creator skills under s3://{bucket}/users/{sid}/{user}/skills/.
 
     ECS mounts app-data only; user skills always come from this S3 prefix.
     Only directories that contain SKILL.md are included (skips *-workspace eval dirs).
@@ -201,7 +201,7 @@ def _list_user_skills_from_s3(user_id: str | None) -> list[dict]:
 
 
 def _list_user_skills(user_id: str | None) -> list[dict]:
-    """List skill-creator skills from S3 agentcore-sessions (not app-data mount)."""
+    """List skill-creator skills from S3 users/{sid} (not app-data mount)."""
     return _list_user_skills_from_s3(user_id)
 
 
@@ -286,7 +286,7 @@ def materialize_user_skill_for_harness(
 ) -> str | None:
     """Copy a skill-creator skill to a clean InvokeHarness S3 prefix.
 
-    Source: ``s3://{bucket}/agentcore-sessions/{user}/skills/{name}/``
+    Source: ``s3://{bucket}/users/{sid}/{user}/skills/{name}/``
     Dest:   ``s3://{bucket}/skills/users/{user}/{name}/``
 
     Skips directory marker keys (``*/``) and root ``evals/`` so Harness extract
@@ -384,7 +384,7 @@ def build_harness_skills(
 
     Skills created by skill-creator are copied to a clean prefix
     ``s3://{bucket}/skills/users/{user_id}/{name}/`` (markers + ``evals/``
-    stripped) before attach — raw ``agentcore-sessions/...`` URIs break Harness
+    stripped) before attach — raw ``users/{sid}/...`` URIs break Harness
     extract when S3 Files directory placeholders are present.
 
     Unknown names (neither builtin nor a materialized user skill) are skipped
@@ -414,7 +414,7 @@ def build_harness_skills(
             if uri:
                 harness_skills.append({"s3": {"uri": uri}})
             else:
-                # Do not fall back to an empty agentcore-sessions URI —
+                # Do not fall back to an empty users/{sid} URI —
                 # InvokeHarness rejects prefixes with no objects.
                 logger.warning(
                     "Skipping user skill %s: materialize failed (no attachable files)",
@@ -430,7 +430,7 @@ def build_harness_skills(
         else:
             logger.warning(
                 "Skipping unknown skill %s (not in skills/ and not under "
-                "agentcore-sessions/%s/skills/)",
+                "users/{sid}/%s/skills/)",
                 name,
                 user_segment or "?",
             )

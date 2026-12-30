@@ -1,4 +1,4 @@
-"""Serve per-user knowledge graph HTML from session storage."""
+"""Serve per-user conversation map HTML from session storage."""
 
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ def rebuild_graph(request: Request, force: bool = Query(False)) -> dict:
     if not utils.is_knowledge_graph_enabled(user_id):
         raise HTTPException(
             status_code=403,
-            detail="Knowledge Graph is disabled in Settings",
+            detail="Conversation Map is disabled in Settings",
         )
     job = ensure_graph_job(user_id, force=force)
     path = user_graph_html_path(user_id)
@@ -106,7 +106,7 @@ def rebuild_graph(request: Request, force: bool = Query(False)) -> dict:
 
 @router.get("")
 def get_user_graph(request: Request):
-    """Open the logged-in user's knowledge graph from session storage."""
+    """Open the logged-in user's conversation map from session storage."""
     user_id = require_user_id(request)
     path = user_graph_html_path(user_id)
     if path.is_file():
@@ -115,17 +115,17 @@ def get_user_graph(request: Request):
         job = get_job_status(user_id)
         status = job.get("status") or "idle"
         if status in ("queued", "running"):
-            detail = "지식 그래프를 백그라운드에서 생성 중입니다. 잠시 후 다시 열어 주세요."
+            detail = "Conversation Map을 백그라운드에서 생성 중입니다. 잠시 후 다시 열어 주세요."
         elif status == "error":
             detail = f"그래프 생성에 실패했습니다: {job.get('error') or 'unknown error'}"
         else:
-            detail = "사용자 그래프 정보가 아직 없습니다. 잠시후 다시 시도하세요"
+            detail = "Conversation Map이 아직 없습니다. 잠시후 다시 시도하세요"
         return HTMLResponse(
             "<!doctype html><html lang='ko'><head><meta charset='UTF-8' />"
-            f"<title>Knowledge Graph — {user_id}</title></head><body style='"
+            f"<title>Conversation Map — {user_id}</title></head><body style='"
             "font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;"
             "padding:48px;max-width:640px;margin:0 auto;'>"
-            f"<h1>Knowledge Graph 없음</h1>"
+            f"<h1>Conversation Map 없음</h1>"
             f"<p>{detail}</p>"
             "</body></html>",
             status_code=404,
@@ -147,7 +147,7 @@ def query_graph(body: GraphQueryRequest, request: Request) -> dict:
     if not utils.is_knowledge_graph_enabled(user_id):
         raise HTTPException(
             status_code=403,
-            detail="Knowledge Graph is disabled in Settings",
+            detail="Conversation Map is disabled in Settings",
         )
     graph_json = user_graph_json_path(user_id)
     if not graph_json.is_file():

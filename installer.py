@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 AWS Infrastructure Installer using boto3
-This script provisions AgentCore Harness (S3, skills, VPC, S3 Files mount,
+This script provisions AgentCore Harness (S3, skills, VPC, s3BucketMount workspace,
 CloudFront, IAM roles, Memory, S3 Vectors Knowledge Base, KB MCP Runtime
 behind a shared AgentCore Gateway, CreateHarness)
 and deploys the React+FastAPI Web UI to Amazon ECS Fargate (ALB + hybrid
@@ -2035,6 +2035,36 @@ def create_harness_execution_role(
                 "Action": ["s3:ListBucket"],
                 "Resource": [f"arn:aws:s3:::{_bucket_name()}"],
             },
+            # s3BucketMount runs with this role. aws:AgentCoreRuntimeSourceSid is the
+            # invoking session id, so IAM confines the mount to users/{sid}/.
+            {
+                "Sid": "SessionMountList",
+                "Effect": "Allow",
+                "Action": ["s3:ListBucket"],
+                "Resource": [f"arn:aws:s3:::{_bucket_name()}"],
+                "Condition": {
+                    "StringLike": {
+                        "s3:prefix": [
+                            "users/${aws:AgentCoreRuntimeSourceSid}/*",
+                            "users/${aws:AgentCoreRuntimeSourceSid}",
+                        ]
+                    }
+                },
+            },
+            {
+                "Sid": "SessionMountObjects",
+                "Effect": "Allow",
+                "Action": [
+                    "s3:GetObject",
+                    "s3:PutObject",
+                    "s3:AbortMultipartUpload",
+                    "s3:DeleteObject",
+                ],
+                "Resource": [
+                    f"arn:aws:s3:::{_bucket_name()}/users/"
+                    "${aws:AgentCoreRuntimeSourceSid}/*"
+                ],
+            },
             {
                 "Sid": "AgentCoreSkillS3GetObject",
                 "Effect": "Allow",
@@ -2521,49 +2551,45 @@ def update_harness_safe(harness_id: str, *, timeout_seconds: int = 900, **kwargs
         f"Timed out updating harness {harness_id} within {timeout_seconds}s"
     )
 
+def _s3_bucket_mount_of(rt_env: Dict) -> Dict:
+    for cfg in (rt_env or {}).get("filesystemConfigurations") or []:
+        mount = cfg.get("s3BucketMount")
+        if mount:
+            return mount
+    return {}
+
+
 def ensure_harness_environment(
     harness_id: str,
     environment: Dict,
 ) -> None:
-    """Update harness environment when VPC / S3 Files mount differs from desired."""
+    """Update harness environment when the s3BucketMount / network differs."""
     h = agentcore_control_client.get_harness(harnessId=harness_id)["harness"]
-    current_env = h.get("environment") or {}
-    desired = environment or {}
-    current_rt = (current_env.get("agentCoreRuntimeEnvironment") or {})
-    desired_rt = (desired.get("agentCoreRuntimeEnvironment") or {})
+    current_rt = (h.get("environment") or {}).get("agentCoreRuntimeEnvironment") or {}
+    desired_rt = (environment or {}).get("agentCoreRuntimeEnvironment") or {}
 
     current_mode = (current_rt.get("networkConfiguration") or {}).get("networkMode")
     desired_mode = (desired_rt.get("networkConfiguration") or {}).get("networkMode")
-    current_fs = current_rt.get("filesystemConfigurations") or []
-    desired_fs = desired_rt.get("filesystemConfigurations") or []
+    current_mount = _s3_bucket_mount_of(current_rt)
+    desired_mount = _s3_bucket_mount_of(desired_rt)
 
-    current_ap = ""
-    for cfg in current_fs:
-        ap = (cfg.get("s3FilesAccessPoint") or {}).get("accessPointArn") or ""
-        if ap:
-            current_ap = ap
-            break
-    desired_ap = ""
-    for cfg in desired_fs:
-        ap = (cfg.get("s3FilesAccessPoint") or {}).get("accessPointArn") or ""
-        if ap:
-            desired_ap = ap
-            break
+    def _key(m: Dict):
+        return (m.get("bucket"), m.get("prefix"), m.get("mountPath"))
 
-    if current_mode == desired_mode and current_ap == desired_ap:
+    if current_mode == desired_mode and _key(current_mount) == _key(desired_mount):
         logger.info(
             f"  Harness environment already matches "
-            f"(networkMode={desired_mode}, s3FilesAccessPoint={'set' if desired_ap else 'none'})"
+            f"(networkMode={desired_mode}, s3BucketMount={_key(desired_mount)})"
         )
         return
 
     logger.info(
-        f"  Updating harness environment: networkMode {current_mode!r} -> {desired_mode!r}, "
-        f"s3FilesAccessPoint {'set' if desired_ap else 'none'}"
+        f"  Updating harness environment: networkMode {current_mode!r} -> "
+        f"{desired_mode!r}, s3BucketMount {_key(current_mount)} -> {_key(desired_mount)}"
     )
     update_harness_safe(
         harness_id,
-        environment=desired,
+        environment=environment,
         environmentVariables=_harness_environment_variables(),
     )
 
@@ -2809,7 +2835,7 @@ def ensure_harness_tools(
 def create_or_get_harness(
     execution_role_arn: str,
     agent_memory_arn: str,
-    s3_files_info: Optional[Dict[str, object]] = None,
+    s3_bucket_name: str,
     agentcore_gateway_arn: Optional[str] = None,
 ) -> Dict[str, str]:
     """Create AgentCore Harness or reuse an existing one by API name."""
@@ -2820,7 +2846,7 @@ def create_or_get_harness(
 
     model_id = DEFAULT_MODEL_ID
     system_prompt = [{"text": BASE_SYSTEM_PROMPT}]
-    environment = s3_files_vpc.build_harness_runtime_environment(s3_files_info)
+    environment = s3_files_vpc.build_harness_runtime_environment(s3_bucket_name)
     tools = _default_harness_tools(agentcore_gateway_arn)
 
     existing = find_harness_by_api_name(harness_api_name)
@@ -3582,7 +3608,6 @@ def build_config_from_deployment_state(
     s3_bucket_name: Optional[str] = None,
     cloudfront_info: Optional[Dict[str, str]] = None,
     ui_cloudfront_info: Optional[Dict[str, str]] = None,
-    s3_files_info: Optional[Dict[str, object]] = None,
     s3_files_app_data_info: Optional[Dict[str, object]] = None,
     vpc_info: Optional[Dict[str, object]] = None,
     ecs_info: Optional[Dict[str, str]] = None,
@@ -3633,18 +3658,15 @@ def build_config_from_deployment_state(
             config_data["cloudfront_key_group_id"] = ui_cloudfront_info["key_group_id"]
     if vpc_info:
         config_data["vpc_id"] = vpc_info.get("vpc_id", "")
-    if s3_files_info:
-        config_data["s3_files_file_system_id"] = s3_files_info.get("file_system_id", "")
-        config_data["s3_files_access_point_arn"] = s3_files_info.get(
-            "access_point_arn", ""
-        )
-        config_data["s3_files_mount_path"] = s3_files_info.get(
-            "mount_path", s3_files_vpc.SESSION_STORAGE_MOUNT_PATH
-        )
-        config_data["agent_runtime_vpc_subnets"] = s3_files_info.get("subnets", [])
-        config_data["agent_runtime_security_groups"] = s3_files_info.get(
-            "security_groups", []
-        )
+    # Harness workspace is an s3BucketMount now; drop stale S3 Files / VPC keys.
+    for stale_key in (
+        "s3_files_file_system_id",
+        "s3_files_access_point_arn",
+        "s3_files_mount_path",
+        "agent_runtime_vpc_subnets",
+        "agent_runtime_security_groups",
+    ):
+        config_data.pop(stale_key, None)
     if s3_files_app_data_info:
         config_data["s3_files_app_data_file_system_id"] = s3_files_app_data_info.get(
             "file_system_id", ""
@@ -3902,7 +3924,6 @@ def main():
     memory_id = None
     agent_memory_arn = None
     vpc_info = None
-    s3_files_info = None
     s3_files_app_data_info = None
     harness_info = None
     cloudfront_info = None
@@ -3967,18 +3988,15 @@ def main():
         provisioner = _s3_files_provisioner()
         logger.info("[17/25] Ensuring VPC for Harness (S3 Files requires VPC mode)")
         vpc_info = provisioner.ensure_vpc()
-        logger.info("[18/25] Creating S3 Files session storage (Harness)")
-        s3_files_info = provisioner.create_s3_files_session_storage(
-            vpc_info,
-            s3_bucket_name,
-            execution_role_arn,
-            execution_role_name,
+        logger.info(
+            "[18/25] Harness workspace: s3BucketMount "
+            f"s3://{s3_bucket_name}/users/{{runtimeSessionId}}/ -> "
+            f"{s3_files_vpc.SESSION_STORAGE_MOUNT_PATH} (PUBLIC network)"
         )
         logger.info("[18b/25] Creating S3 Files app-data storage (ECS)")
         s3_files_app_data_info = provisioner.create_s3_files_app_data_storage(
             vpc_info,
             s3_bucket_name,
-            mount_sg_id=str(s3_files_info.get("mount_sg_id") or "") or None,
         )
 
         logger.info("[18c/25] Creating/updating Bedrock Guardrail")
@@ -3987,7 +4005,7 @@ def main():
         harness_info = create_or_get_harness(
             execution_role_arn,
             agent_memory_arn,
-            s3_files_info=s3_files_info,
+            s3_bucket_name=s3_bucket_name,
             agentcore_gateway_arn=knowledge_base_mcp_info.get(
                 "agentcore_gateway_arn"
             ),
@@ -4102,7 +4120,6 @@ def main():
                 s3_bucket_name=s3_bucket_name,
                 cloudfront_info=cloudfront_info,
                 ui_cloudfront_info=ui_cloudfront_info,
-                s3_files_info=s3_files_info,
                 s3_files_app_data_info=s3_files_app_data_info,
                 vpc_info=vpc_info,
                 knowledge_base_id=knowledge_base_id,
@@ -4180,11 +4197,9 @@ def main():
         logger.info(f"  Vector Index: {s3_vectors_info.get('indexName')}")
         logger.info(f"  VPC: {vpc_info.get('vpc_id')}")
         logger.info(
-            f"  S3 Files (Harness) AP: {s3_files_info.get('access_point_arn')}"
-        )
-        logger.info(
-            f"  S3 Files (Harness) Mount: {s3_files_info.get('mount_path')} "
-            f"(prefix=/, networkMode=VPC)"
+            f"  Harness workspace: s3BucketMount "
+            f"{s3_files_vpc.SESSION_MOUNT_PREFIX} -> "
+            f"{s3_files_vpc.SESSION_STORAGE_MOUNT_PATH} (networkMode=PUBLIC)"
         )
         if s3_files_app_data_info:
             logger.info(
@@ -4265,7 +4280,6 @@ def main():
             s3_bucket_name=s3_bucket_name,
             cloudfront_info=cloudfront_info,
             ui_cloudfront_info=ui_cloudfront_info,
-            s3_files_info=s3_files_info,
             s3_files_app_data_info=s3_files_app_data_info,
             vpc_info=vpc_info,
             ecs_info=ecs_info,

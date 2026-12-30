@@ -110,7 +110,7 @@ def to_pattern1_html(
     community_labels: dict[int, str] | None = None,
     query_url: str = "/api/graph/query",
 ) -> None:
-    """Write Force Atlas knowledge graph HTML with Pattern 2 chrome."""
+    """Write Force Atlas conversation map HTML with Pattern 2 chrome."""
     community_labels = community_labels or _infer_community_labels(G, communities)
     node_community = {
         nid: cid for cid, members in communities.items() for nid in members

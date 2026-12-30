@@ -1,4 +1,4 @@
-"""Resolve and dispatch Knowledge Graph HTML patterns (pattern1|2|3)."""
+"""Resolve and dispatch Conversation Map HTML patterns (pattern1|2|3)."""
 
 from __future__ import annotations
 

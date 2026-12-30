@@ -109,7 +109,7 @@ def to_pattern2_html(
     community_labels: dict[int, str] | None = None,
     query_url: str = "/api/graph/query",
 ) -> None:
-    """Write Neo4j Explore/Bloom-style interactive knowledge graph HTML."""
+    """Write Neo4j Explore/Bloom-style interactive conversation map HTML."""
     community_labels = community_labels or _infer_community_labels(G, communities)
     node_community = {
         nid: cid for cid, members in communities.items() for nid in members

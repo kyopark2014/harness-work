@@ -6,7 +6,7 @@ Agent 채팅 DB(`tasks.db`)를 **Graphify 스타일 지식 그래프**로 만들
 
 ---
 
-## Agent UI에서 Knowledge Graph 보기
+## Agent UI에서 Conversation Map 보기
 
 사이드바 상단 브랜드 **Harness Work (user)** 를 클릭하면, 로그인한 사용자의 knowledge graph가 앱 내 팝업으로 열립니다.
 
@@ -170,7 +170,7 @@ harness-work/graph/
 
 `out/graph_{user}.html` — 헤더·통계·그룹 필터·검색·노드 상세(출처·관계)·엣지 라벨 (INFERRED 점선).
 
-앱에서는 위 **Agent UI에서 Knowledge Graph 보기** 경로로 같은 파일을 엽니다.
+앱에서는 위 **Agent UI에서 Conversation Map 보기** 경로로 같은 파일을 엽니다.
 
 ---
 

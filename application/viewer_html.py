@@ -61,18 +61,114 @@ def _simple_markdown_to_html(text: str) -> str:
     return "\n".join(out)
 
 
+
+_FENCE_OPEN_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})")
+_LIST_MARKER_RE = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)")
+_TASK_MARKER_RE = re.compile(r"^([ \t]*[-*+][ \t]+)\[([ xX])\]([ \t]+)")
+_STRIKE_RE = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~")
+
+
+def _outside_fenced_code(text: str, line_fn) -> str:
+    """Apply ``line_fn`` to lines outside fenced code blocks."""
+    lines = (text or "").splitlines(keepends=True)
+    out: list[str] = []
+    fence = ""
+    for line in lines:
+        raw = line.rstrip("\r\n")
+        ending = line[len(raw) :]
+        opened = _FENCE_OPEN_RE.match(raw)
+        if opened:
+            marker = opened.group(2)
+            if not fence:
+                fence = marker
+                out.append(line)
+                continue
+            if marker[0] == fence[0] and len(marker) >= len(fence):
+                fence = ""
+                out.append(line)
+                continue
+        if fence:
+            out.append(line)
+            continue
+        out.append(line_fn(raw) + ending)
+    return "".join(out)
+
+
+def normalize_gfm_list_indent(text: str) -> str:
+    """Rewrite 2- and 3-space nested lists so the HTML viewer nests them.
+
+    GFM nests by relative indent. A third level can land on a 4-space column,
+    which Python-Markdown treats as the same level as a 2-space child.
+    """
+
+    # (original indent, rewritten indent) for each open list level
+    stack: list[tuple[int, int]] = []
+
+    def rewrite(raw: str) -> str:
+        if not raw.strip():
+            return raw
+        expanded = raw.replace("\t", "    ")
+        lead = len(expanded) - len(expanded.lstrip(" "))
+        marker = _LIST_MARKER_RE.match(expanded)
+        if marker:
+            while stack and lead < stack[-1][0]:
+                stack.pop()
+            if stack and lead == stack[-1][0]:
+                rewritten = stack[-1][1]
+            else:
+                rewritten = 0 if not stack else stack[-1][1] + 4
+                stack.append((lead, rewritten))
+            return (" " * rewritten) + expanded.lstrip(" ")
+        if stack and lead > 0:
+            origin, rewritten = stack[0]
+            for item_origin, item_rewritten in stack:
+                if lead >= item_origin:
+                    origin, rewritten = item_origin, item_rewritten
+                else:
+                    break
+            return (" " * (rewritten + (lead - origin))) + expanded.lstrip(" ")
+        stack.clear()
+        return raw
+
+    return _outside_fenced_code(text, rewrite)
+
+
+def apply_gfm_share_markup(text: str) -> str:
+    """Match the in-app markdown preview for strikethrough and task lists."""
+
+    def rewrite(raw: str) -> str:
+        task = _TASK_MARKER_RE.match(raw)
+        if task:
+            mark = "☑" if task.group(2).lower() == "x" else "☐"
+            raw = f"{task.group(1)}{mark}{task.group(3)}{raw[task.end():]}"
+        parts = raw.split("`")
+        rendered: list[str] = []
+        for index, part in enumerate(parts):
+            if index % 2 == 1:
+                rendered.append(part)
+            else:
+                rendered.append(_STRIKE_RE.sub(r"<del>\1</del>", part))
+        return "`".join(rendered)
+
+    return _outside_fenced_code(text, rewrite)
+
+
+def prepare_viewer_markdown(text: str) -> str:
+    return apply_gfm_share_markup(normalize_gfm_list_indent(text or ""))
+
+
 def markdown_to_safe_html(text: str) -> str:
     """Best-effort Markdown → HTML without client JS (CSP-safe)."""
     try:
         import markdown as md_lib  # type: ignore
 
         return md_lib.markdown(
-            text,
-            extensions=["fenced_code", "tables", "nl2br", "sane_lists"],
+            prepare_viewer_markdown(text),
+            extensions=["fenced_code", "tables", "sane_lists"],
             output_format="html5",
         )
     except Exception:
-        return _simple_markdown_to_html(text)
+        return _simple_markdown_to_html(prepare_viewer_markdown(text))
 
 
 _MARKDOWN_BODY_CSS = """
@@ -134,6 +230,50 @@ _MARKDOWN_BODY_CSS = """
         border-color: #d0d7de;
       }
       .markdown-body blockquote { color: #656d76; }
+    }
+
+    .markdown-body li > ul, .markdown-body li > ol { margin: 0.25em 0 0; }
+    .markdown-body .mermaid-block {
+      margin: 0.75em 0;
+      padding: 0;
+      max-width: 100%;
+      overflow: visible;
+      background: transparent;
+      border: none;
+      text-align: center;
+    }
+    .markdown-body .mermaid-block.mermaid-error,
+    .markdown-body .mermaid-block.mermaid-loading {
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid #30363d;
+      background: rgba(110, 118, 129, 0.15);
+      text-align: left;
+    }
+    .markdown-body .mermaid-block svg {
+      display: block;
+      width: auto;
+      max-width: 100%;
+      height: auto;
+      margin-left: auto;
+      margin-right: auto;
+      overflow: visible;
+      background: transparent;
+    }
+    .markdown-body .mermaid-loading {
+      color: #8b949e;
+      font-size: 0.9em;
+    }
+    .markdown-body .mermaid-error-msg {
+      margin: 0 0 8px;
+      color: #f87171;
+      font-size: 0.85em;
+    }
+    @media (prefers-color-scheme: light) {
+      .markdown-body .mermaid-block.mermaid-error,
+      .markdown-body .mermaid-block.mermaid-loading {
+        border-color: #d0d7de;
+      }
     }
 """
 
@@ -201,6 +341,7 @@ def build_markdown_viewer_page(
   <div class="wrap">
     <article class="markdown-body">{body_inner}</article>
   </div>
+  <script type="module" src="/share-viewer.js"></script>
 </body>
 </html>
 """

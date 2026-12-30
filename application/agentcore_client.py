@@ -848,9 +848,22 @@ def run_harness(
         )
 
     # Prefer per-call session (React task id); fall back to module default.
-    session_id = (runtime_session_id or "").strip() or globals()["runtime_session_id"]
-    # Traces (and AgentCore Evaluations) are grouped by task.
-    trace_baggage = f"session.id={session_id}"
+    # runtimeSessionId is also the s3BucketMount boundary (users/{sid}/), so it
+    # is a fixed per-user id; the per-task id only labels the conversation.
+    session_id = ""
+    try:
+        import utils as _utils
+
+        if (actor_id or "").strip():
+            session_id = _utils.workspace_session_id(actor_id)
+    except Exception:
+        logger.exception("workspace_session_id failed; falling back to task session")
+    task_session_id = (runtime_session_id or "").strip() or globals()["runtime_session_id"]
+    if not session_id:
+        session_id = task_session_id
+    # Traces (and AgentCore Evaluations) are grouped by task, not by the
+    # per-user runtimeSessionId.
+    trace_baggage = f"session.id={task_session_id}"
     # Keep actor_id unchanged (must match KB owner / S3 key). Only sanitize the
     # projectName fallback for ActorId character constraints.
     resolved_actor = (actor_id or "").strip()
